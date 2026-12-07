@@ -402,7 +402,8 @@ class ShopifyFulfillmentService
         |--------------------------------------------------------------------------
         */
 
-        FulfillmentOrder::updateOrCreate(
+        
+        $localFulfillmentOrder = FulfillmentOrder::updateOrCreate(
             [
                 'shopify_fulfillment_order_id' => $fulfillmentOrderId,
             ],
@@ -414,6 +415,65 @@ class ShopifyFulfillmentService
                 'fullscript_response' => $fullscriptResult,
             ]
         );
+
+        /*
+        |--------------------------------------------------------------------------
+        | Retrieve Fullscript Order Details
+        |--------------------------------------------------------------------------
+        |
+        | Save the actual Fullscript order response.
+        | This includes line-item is_backordered status.
+        |
+        */
+
+        if (filled($fullscriptOrderId)) {
+            try {
+                $retrievedOrder = $this->fullscript->retrieveOrder(
+                    (string) $fullscriptOrderId
+                );
+
+                $existingResponse =
+                    $localFulfillmentOrder->fullscript_response ?? [];
+
+                $existingResponse['order_details'] =
+                    $retrievedOrder['order'] ?? $retrievedOrder;
+
+                $localFulfillmentOrder->fullscript_response =
+                    $existingResponse;
+
+                $localFulfillmentOrder->save();
+
+                $backorderedSkus = collect(
+                    data_get(
+                        $existingResponse,
+                        'order_details.line_items',
+                        []
+                    )
+                )
+                    ->filter(fn ($item) => !empty($item['is_backordered']))
+                    ->pluck('sku')
+                    ->filter()
+                    ->values()
+                    ->all();
+
+                Log::info('Fullscript order details saved.', [
+                    'fullscript_order_id' => $fullscriptOrderId,
+                    'backordered_skus' => $backorderedSkus,
+                ]);
+
+            } catch (\Throwable $e) {
+                /*
+                * Do not fail the already accepted Shopify fulfillment
+                * because the additional Fullscript lookup failed.
+                */
+
+                Log::warning('Unable to retrieve Fullscript order details.', [
+                    'fullscript_order_id' => $fullscriptOrderId,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        }
+
 
 
         /*
