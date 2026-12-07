@@ -720,7 +720,9 @@ GRAPHQL;
             }
 
             unset($fulfillmentOrder);
+            // IMPORTANT: Reassign enriched fulfillment orders to the view data.
 
+            $order['fsFulfillmentOrders'] = $matchingFulfillmentOrders;
 
 
             return view('orders.show', [
