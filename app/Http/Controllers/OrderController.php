@@ -683,6 +683,46 @@ GRAPHQL;
             $order['fsLineItems'] = $fsLineItems;
             $order['fsFulfillments'] = $fsFulfillments;
 
+
+            /*
+            |--------------------------------------------------------------------------
+            | Attach Fullscript line-item statuses
+            |--------------------------------------------------------------------------
+            */
+
+            $shopifyFulfillmentOrderIds = collect($matchingFulfillmentOrders)
+                ->pluck('id')
+                ->filter()
+                ->values()
+                ->all();
+
+            $localFulfillmentOrders = \App\Models\FulfillmentOrder::whereIn(
+                'shopify_fulfillment_order_id',
+                $shopifyFulfillmentOrderIds
+            )->get()
+                ->keyBy('shopify_fulfillment_order_id');
+
+            foreach ($matchingFulfillmentOrders as &$fulfillmentOrder) {
+
+                $localFulfillmentOrder = $localFulfillmentOrders->get(
+                    $fulfillmentOrder['id']
+                );
+
+                $fullscriptLineItems = data_get(
+                    $localFulfillmentOrder?->fullscript_response,
+                    'order_details.line_items',
+                    []
+                );
+
+                $fulfillmentOrder['fullscriptLineItemsBySku'] = collect(
+                    $fullscriptLineItems
+                )->keyBy('sku')->all();
+            }
+
+            unset($fulfillmentOrder);
+
+
+
             return view('orders.show', [
                 'order' => $order,
                 'error' => null,

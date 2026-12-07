@@ -446,6 +446,9 @@
                                                         <th class="text-center">
                                                             Remaining
                                                         </th>
+                                                        <th class="text-center">
+                                                            Fullscript Status
+                                                        </th>
 
                                                     </tr>
 
@@ -457,6 +460,14 @@
 
                                                         @php
                                                             $product = $lineItem['lineItem'] ?? [];
+
+                                                            $sku = $product['sku'] ?? null;
+
+                                                            $fullscriptItem = $sku
+                                                                ? ($fulfillmentOrder['fullscriptLineItemsBySku'][$sku] ?? null)
+                                                                : null;
+
+                                                            $isBackordered = $fullscriptItem['is_backordered'] ?? null;
                                                         @endphp
 
                                                         <tr>
@@ -478,6 +489,25 @@
                                                             <td class="text-center">
 
                                                                 {{ $lineItem['remainingQuantity'] ?? 0 }}
+
+                                                            </td>
+                                                            <td class="text-center">
+
+                                                                @if($isBackordered === true)
+                                                                    <span class="badge bg-warning text-dark">
+                                                                        Backordered
+                                                                    </span>
+
+                                                                @elseif($isBackordered === false)
+                                                                    <span class="badge bg-success">
+                                                                        Not Backordered
+                                                                    </span>
+
+                                                                @else
+                                                                    <span class="badge bg-secondary">
+                                                                        Status Unavailable
+                                                                    </span>
+                                                                @endif
 
                                                             </td>
 
