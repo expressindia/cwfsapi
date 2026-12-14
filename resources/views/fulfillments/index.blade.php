@@ -338,46 +338,16 @@
                      Pagination
                 ================================================== --}}
 
-                @if($fulfillments->hasPages())
+            
+            @if($events->hasPages())
+                <div class="card-footer bg-white border-top py-3">
 
-                    <div
-                        class="d-flex justify-content-between align-items-center mt-4"
-                    >
-
-                        <div class="text-muted small">
-
-                            Showing
-
-                            <strong>
-                                {{ $fulfillments->firstItem() }}
-                            </strong>
-
-                            to
-
-                            <strong>
-                                {{ $fulfillments->lastItem() }}
-                            </strong>
-
-                            of
-
-                            <strong>
-                                {{ $fulfillments->total() }}
-                            </strong>
-
-                            fulfillment orders
-
-                        </div>
-
-
-                        <div>
-
-                            {{ $fulfillments->links() }}
-
-                        </div>
-
+                    <div class="products-pagination">
+                        {{ $events->withQueryString()->links('pagination::bootstrap-5') }}
                     </div>
 
-                @endif
+                </div>
+            @endif
 
 
             @else
