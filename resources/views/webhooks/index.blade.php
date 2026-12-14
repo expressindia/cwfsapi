@@ -711,46 +711,17 @@
                      Pagination
                 ================================================== --}}
 
+                
                 @if($events->hasPages())
+                    <div class="card-footer bg-white border-top py-3">
 
-                    <div
-                        class="d-flex justify-content-between align-items-center mt-4"
-                    >
-
-                        <div class="text-muted small">
-
-                            Showing
-
-                            <strong>
-                                {{ $events->firstItem() }}
-                            </strong>
-
-                            to
-
-                            <strong>
-                                {{ $events->lastItem() }}
-                            </strong>
-
-                            of
-
-                            <strong>
-                                {{ $events->total() }}
-                            </strong>
-
-                            webhook events
-
-                        </div>
-
-
-                        <div>
-
-                            {{ $events->links() }}
-
+                        <div class="products-pagination">
+                            {{ $events->withQueryString()->links('pagination::bootstrap-5') }}
                         </div>
 
                     </div>
-
                 @endif
+
 
 
             @else
