@@ -166,9 +166,6 @@
                                 <th>
                                     Webhook ID
                                 </th>
-                                <th>
-                                    Shopify Order ID
-                                </th>
 
                                 <th>
                                     Topic
@@ -261,35 +258,6 @@
 
                                         @endif
 
-                                    </td>
-                                    
-
-                                    {{-- =================================
-                                        Shopify Order ID
-                                    ================================== --}}
-
-                                    @php
-                                        $payload = $event->payload;
-
-                                        if (is_string($payload)) {
-                                            $payload = json_decode($payload, true) ?? [];
-                                        }
-
-                                        $shopifyOrderId = null;
-
-                                        if (strtolower($event->provider ?? '') === 'shopify') {
-                                            $shopifyOrderId = data_get($payload, 'order_id');
-                                        }
-                                    @endphp
-
-                                    <td>
-                                        @if($shopifyOrderId)
-                                            <span class="badge bg-light text-dark border">
-                                                {{ $shopifyOrderId }}
-                                            </span>
-                                        @else
-                                            <span class="text-muted">-</span>
-                                        @endif
                                     </td>
 
 
