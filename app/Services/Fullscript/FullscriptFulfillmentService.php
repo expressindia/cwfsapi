@@ -206,14 +206,32 @@ class FullscriptFulfillmentService
                 $payload
             );
 
+        /* if ($response->failed()) {
+
+             throw new RuntimeException(
+                 $this->responseMessage(
+                     $response
+                 )
+             );
+         } */
+
+
         if ($response->failed()) {
 
+            Log::error('Fullscript order creation failed.', [
+                'http_status' => $response->status(),
+                'response_body' => $response->body(),
+                'response_json' => $response->json(),
+                'idempotency_key' => $idempotencyKey,
+                'line_items' => $lineItems,
+                'shipping_method' => $payload['shipping_method'],
+            ]);
+
             throw new RuntimeException(
-                $this->responseMessage(
-                    $response
-                )
+                $this->responseMessage($response)
             );
         }
+
 
         return [
 
