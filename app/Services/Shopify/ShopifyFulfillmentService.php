@@ -193,9 +193,10 @@ class ShopifyFulfillmentService
         |--------------------------------------------------------------------------
         */
 
-        $lineItems = [];
+        
+        $lineItemsBySku = [];
 
-        foreach ( $fulfillmentOrder['lineItems']['edges'] ?? []  as $edge  ) {
+        foreach ( $fulfillmentOrder['lineItems']['edges'] ?? [] as $edge ) {
             $node = $edge['node'] ?? [];
 
             $remainingQuantity = (int) ( $node['remainingQuantity'] ?? 0 );
@@ -214,28 +215,17 @@ class ShopifyFulfillmentService
                 ]
             );
 
-            /*
-            |--------------------------------------------------------------------------
-            | Skip Fully Fulfilled Items
-            |--------------------------------------------------------------------------
-            */
-
+            // Skip fully fulfilled items.
             if ($remainingQuantity <= 0) {
                 continue;
             }
 
-            /*
-            |--------------------------------------------------------------------------
-            | Skip Items Without SKU
-            |--------------------------------------------------------------------------
-            */
-
+            // Skip items without SKU.
             if (blank($sku)) {
-                Log::warning(
-                    'Skipping Shopify fulfillment line without SKU.',
+                Log::warning( 'Skipping Shopify fulfillment line without SKU.',
                     [
                         'fulfillment_order_id' => $fulfillmentOrderId,
-                        'line_item_id' =>  $node['id'] ?? null,
+                        'line_item_id' => $node['id'] ?? null,
                         'product_title' => $node['productTitle'] ?? null,
                         'variant_title' => $node['variantTitle'] ?? null,
                     ]
@@ -244,17 +234,23 @@ class ShopifyFulfillmentService
                 continue;
             }
 
-            /*
-            |--------------------------------------------------------------------------
-            | Add Fullscript Line Item
-            |--------------------------------------------------------------------------
-            */
+            $sku = trim((string) $sku);
 
-            $lineItems[] = [
-                'sku' => (string) $sku,
-                'quantity' => $remainingQuantity,
-            ];
+            // Group items with the same SKU.
+            if (! isset($lineItemsBySku[$sku])) {
+                $lineItemsBySku[$sku] = [
+                    'sku' => $sku,
+                    'quantity' => 0,
+                ];
+            }
+
+            // Add the remaining quantity.
+            $lineItemsBySku[$sku]['quantity'] += $remainingQuantity;
         }
+
+        // Convert grouped items into a regular indexed array.
+        $lineItems = array_values($lineItemsBySku);
+
 
         /*
         |--------------------------------------------------------------------------
