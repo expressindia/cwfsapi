@@ -821,7 +821,14 @@ class ShopifyFulfillmentService
     |--------------------------------------------------------------------------
     */
 
-    public function updateTracking( string $fulfillmentId, string $trackingNumber, ?string $carrier = null, ?string $trackingUrl = null,  ?int $shopifyTokenId = null ): array {
+    public function updateTracking(
+    string $fulfillmentId,
+    string $trackingNumber,
+    ?string $carrier = null,
+    ?string $trackingUrl = null,
+    ?int $shopifyTokenId = null,
+    bool $notifyCustomer = true
+): array {
 
         if (blank($fulfillmentId)) {
             throw new RuntimeException( 'Shopify fulfillment ID is required.' );
@@ -897,7 +904,7 @@ class ShopifyFulfillmentService
         $variables = [
             'fulfillmentId' => $fulfillmentId,
             'trackingInfoInput' => $trackingInfo,
-            'notifyCustomer' => true,
+            'notifyCustomer' => $notifyCustomer,
         ];
 
         Log::info( 'Sending Shopify fulfillment tracking update.',
@@ -905,7 +912,7 @@ class ShopifyFulfillmentService
                 'fulfillment_id' => $fulfillmentId,
                 'shopify_token_id' => $shopifyTokenId,
                 'tracking_info' =>  $trackingInfo,
-                'notify_customer' => true,
+                'notify_customer' => $notifyCustomer,
             ]
         );
 
