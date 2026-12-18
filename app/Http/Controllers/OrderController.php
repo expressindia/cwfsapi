@@ -518,118 +518,108 @@ GRAPHQL;
 
         try {
             $query = <<<'GRAPHQL'
-query GetFswWarehouseOrder(
-    $first: Int
-    $locationIds: [ID!]
-) {
-    assignedFulfillmentOrders(
-        first: $first
-        locationIds: $locationIds
-        sortKey: UPDATED_AT
-        reverse: true
-    ) {
-        nodes {
-            id
-            status
-            requestStatus
-            createdAt
-            updatedAt
 
-            assignedLocation {
-                location {
-                    id
-                    name
-                }
-            }
+query GetFswWarehouseOrder($id: ID!) {
+    order(id: $id) {
+        id
+        name
+        createdAt
+        displayFinancialStatus
+        displayFulfillmentStatus
 
-            lineItems(first: 100) {
-                nodes {
-                    id
-                    totalQuantity
-                    remainingQuantity
-
-                    lineItem {
-                        id
-                        name
-                        sku
-                        quantity
-                    }
-                }
-            }
-
-            fulfillments(first: 50) {
-                nodes {
-                    id
-                    status
-                    createdAt
-
-                    trackingInfo {
-                        company
-                        number
-                        url
-                    }
-                }
-            }
-
-            order {
-                id
-                name
-                createdAt
-                displayFinancialStatus
-                displayFulfillmentStatus
-
-                totalPriceSet {
-                    shopMoney {
-                        amount
-                        currencyCode
-                    }
-                }
-
-                customer {
-                    firstName
-                    lastName
-                    email
-                }
+        totalPriceSet {
+            shopMoney {
+                amount
+                currencyCode
             }
         }
 
-        pageInfo {
-            hasNextPage
-            hasPreviousPage
-            startCursor
-            endCursor
+        customer {
+            firstName
+            lastName
+            email
+        }
+
+        fulfillmentOrders(first: 100) {
+            nodes {
+                id
+                status
+                requestStatus
+                createdAt
+                updatedAt
+
+                assignedLocation {
+                    location {
+                        id
+                        name
+                    }
+                }
+
+                lineItems(first: 100) {
+                    nodes {
+                        id
+                        totalQuantity
+                        remainingQuantity
+
+                        lineItem {
+                            id
+                            name
+                            sku
+                            quantity
+                        }
+                    }
+                }
+
+                fulfillments(first: 50) {
+                    nodes {
+                        id
+                        status
+                        createdAt
+
+                        trackingInfo {
+                            company
+                            number
+                            url
+                        }
+                    }
+                }
+            }
         }
     }
 }
+
 GRAPHQL;
 
             $data = $this->executeForStore(
                 $shopifyToken,
                 $query,
                 [
-                    'first' => 100,
-                    'locationIds' => [$locationId],
+                    'id' => $shopifyOrderId,
                 ]
             );
 
-            $nodes =
-                $data['assignedFulfillmentOrders']['nodes']
-                ?? [];
+            $order = $data['order'] ?? null;
+
+            if (!$order) {
+                return view('orders.show', [
+                    'order' => null,
+                    'error' => "Shopify order #{$orderId} was not found.",
+                ]);
+            }
 
             $matchingFulfillmentOrders = [];
 
-            foreach ($nodes as $fulfillmentOrder) {
-                $order = $fulfillmentOrder['order'] ?? null;
+            foreach (
+                ($order['fulfillmentOrders']['nodes'] ?? [])
+                as $fulfillmentOrder
+            ) {
+                $assignedLocationId =
+                    $fulfillmentOrder['assignedLocation']['location']['id']
+                    ?? null;
 
-                if (!$order) {
-                    continue;
+                if ($assignedLocationId === $locationId) {
+                    $matchingFulfillmentOrders[] = $fulfillmentOrder;
                 }
-
-                if (($order['id'] ?? null) !== $shopifyOrderId) {
-                    continue;
-                }
-
-                $matchingFulfillmentOrders[] = $fulfillmentOrder;
             }
 
             if (empty($matchingFulfillmentOrders)) {
