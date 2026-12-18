@@ -273,96 +273,95 @@ GRAPHQL;
         string $locationId,
         string $search
     ) {
-        /*
-         * Keep only the numeric portion.
-         *
-         * 1012       -> 1012
-         * #1012      -> 1012
-         * Order #1012 -> 1012
-         */
+        // Accept customer-facing order numbers such as 1037, #1037,
+        // and "Order #1037". These are NOT Shopify's internal numeric IDs.
         $orderNumber = preg_replace('/[^0-9]/', '', $search);
+
+        $emptyPageInfo = [
+            'hasNextPage' => false,
+            'hasPreviousPage' => false,
+            'startCursor' => null,
+            'endCursor' => null,
+        ];
 
         if (blank($orderNumber)) {
             return view('orders.index', [
                 'orders' => [],
-                'pageInfo' => [
-                    'hasNextPage' => false,
-                    'hasPreviousPage' => false,
-                    'startCursor' => null,
-                    'endCursor' => null,
-                ],
+                'pageInfo' => $emptyPageInfo,
                 'nextUrl' => null,
                 'previousUrl' => null,
                 'search' => $search,
-                'error' => 'Please enter a valid order ID or order number.',
+                'error' => 'Please enter a valid Shopify order number, such as #1037.',
             ]);
         }
 
-        $orderId = 'gid://shopify/Order/' . $orderNumber;
-
         try {
+            // Search Shopify by the customer-facing order name.
+            // Shopify's order search supports name: query syntax.
             $query = <<<'GRAPHQL'
-query SearchOrder($id: ID!) {
-    order(id: $id) {
-        id
-        name
-        createdAt
-        displayFinancialStatus
-        displayFulfillmentStatus
+query SearchOrderByName($searchQuery: String!) {
+    orders(first: 10, query: $searchQuery) {
+        nodes {
+            id
+            name
+            createdAt
+            displayFinancialStatus
+            displayFulfillmentStatus
 
-        totalPriceSet {
-            shopMoney {
-                amount
-                currencyCode
-            }
-        }
-
-        customer {
-            firstName
-            lastName
-            email
-        }
-
-        fulfillmentOrders(first: 100) {
-            nodes {
-                id
-                status
-                requestStatus
-                createdAt
-                updatedAt
-
-                assignedLocation {
-                    location {
-                        id
-                        name
-                    }
+            totalPriceSet {
+                shopMoney {
+                    amount
+                    currencyCode
                 }
+            }
 
-                lineItems(first: 100) {
-                    nodes {
-                        id
-                        totalQuantity
-                        remainingQuantity
+            customer {
+                firstName
+                lastName
+                email
+            }
 
-                        lineItem {
+            fulfillmentOrders(first: 100) {
+                nodes {
+                    id
+                    status
+                    requestStatus
+                    createdAt
+                    updatedAt
+
+                    assignedLocation {
+                        location {
                             id
                             name
-                            sku
-                            quantity
                         }
                     }
-                }
 
-                fulfillments(first: 50) {
-                    nodes {
-                        id
-                        status
-                        createdAt
+                    lineItems(first: 100) {
+                        nodes {
+                            id
+                            totalQuantity
+                            remainingQuantity
 
-                        trackingInfo {
-                            company
-                            number
-                            url
+                            lineItem {
+                                id
+                                name
+                                sku
+                                quantity
+                            }
+                        }
+                    }
+
+                    fulfillments(first: 50) {
+                        nodes {
+                            id
+                            status
+                            createdAt
+
+                            trackingInfo {
+                                company
+                                number
+                                url
+                            }
                         }
                     }
                 }
@@ -376,40 +375,35 @@ GRAPHQL;
                 $shopifyToken,
                 $query,
                 [
-                    'id' => $orderId,
+                    'searchQuery' => 'name:' . $orderNumber,
                 ]
             );
 
-            $order = $data['order'] ?? null;
+            $shopifyOrders = $data['orders']['nodes'] ?? [];
+
+            // Verify the exact order name to avoid returning a partial match.
+            $order = collect($shopifyOrders)->first(
+                fn ($item) =>
+                    ltrim((string) ($item['name'] ?? ''), '#') === $orderNumber
+            );
 
             if (!$order) {
                 return view('orders.index', [
                     'orders' => [],
-                    'pageInfo' => [
-                        'hasNextPage' => false,
-                        'hasPreviousPage' => false,
-                        'startCursor' => null,
-                        'endCursor' => null,
-                    ],
+                    'pageInfo' => $emptyPageInfo,
                     'nextUrl' => null,
                     'previousUrl' => null,
                     'search' => $search,
-                    'error' => "Order #{$orderNumber} was not found.",
+                    'error' => "Shopify order #{$orderNumber} was not found.",
                 ]);
             }
 
-            /*
-             * Only keep fulfillment orders assigned to FSWarehouse.
-             */
+            // Keep only fulfillment orders assigned to FSWarehouse.
             $fsFulfillmentOrders = [];
 
-            foreach (
-                ($order['fulfillmentOrders']['nodes'] ?? [])
-                as $fulfillmentOrder
-            ) {
+            foreach (($order['fulfillmentOrders']['nodes'] ?? []) as $fulfillmentOrder) {
                 $assignedLocationId =
-                    $fulfillmentOrder['assignedLocation']['location']['id']
-                    ?? null;
+                    $fulfillmentOrder['assignedLocation']['location']['id'] ?? null;
 
                 if ($assignedLocationId === $locationId) {
                     $fsFulfillmentOrders[] = $fulfillmentOrder;
@@ -419,51 +413,26 @@ GRAPHQL;
             if (empty($fsFulfillmentOrders)) {
                 return view('orders.index', [
                     'orders' => [],
-                    'pageInfo' => [
-                        'hasNextPage' => false,
-                        'hasPreviousPage' => false,
-                        'startCursor' => null,
-                        'endCursor' => null,
-                    ],
+                    'pageInfo' => $emptyPageInfo,
                     'nextUrl' => null,
                     'previousUrl' => null,
                     'search' => $search,
-                    'error' =>
-                        "Order #{$orderNumber} exists, but it is not assigned to FSWarehouse.",
+                    'error' => "Order #{$orderNumber} exists in Shopify, but is not assigned to FSWarehouse.",
                 ]);
             }
 
-            /*
-             * Attach the FSWarehouse fulfillment orders to the order.
-             */
             $order['fsFulfillmentOrders'] = $fsFulfillmentOrders;
-
-            /*
-             * Collect actual FSWarehouse Shopify fulfillments
-             * so the Orders index can display tracking information.
-             */
             $order['fulfillments'] = [];
 
             foreach ($fsFulfillmentOrders as $fulfillmentOrder) {
-                foreach (
-                    ($fulfillmentOrder['fulfillments']['nodes'] ?? [])
-                    as $fulfillment
-                ) {
+                foreach (($fulfillmentOrder['fulfillments']['nodes'] ?? []) as $fulfillment) {
                     $order['fulfillments'][] = $fulfillment;
                 }
             }
 
-            /*
-             * Return one order to the Orders page.
-             */
             return view('orders.index', [
                 'orders' => [$order],
-                'pageInfo' => [
-                    'hasNextPage' => false,
-                    'hasPreviousPage' => false,
-                    'startCursor' => null,
-                    'endCursor' => null,
-                ],
+                'pageInfo' => $emptyPageInfo,
                 'nextUrl' => null,
                 'previousUrl' => null,
                 'search' => $search,
@@ -474,16 +443,11 @@ GRAPHQL;
 
             return view('orders.index', [
                 'orders' => [],
-                'pageInfo' => [
-                    'hasNextPage' => false,
-                    'hasPreviousPage' => false,
-                    'startCursor' => null,
-                    'endCursor' => null,
-                ],
+                'pageInfo' => $emptyPageInfo,
                 'nextUrl' => null,
                 'previousUrl' => null,
                 'search' => $search,
-                'error' => $e->getMessage(),
+                'error' => 'Unable to search Shopify orders: ' . $e->getMessage(),
             ]);
         }
     }

@@ -58,18 +58,18 @@
             <div class="p-3 border-bottom">
                 <form method="GET" action="{{ route('orders.index') }}" class="row g-2 align-items-end">
                     <div class="col-md-6 col-lg-4">
-                        <label for="order-search" class="form-label">Search by Shopify Order ID</label>
+                        <label for="order-search" class="form-label">Search by Shopify Order Number</label>
                         <input
                             type="text"
                             id="order-search"
                             name="search"
                             class="form-control"
                             value="{{ $search ?? request('search') }}"
-                            placeholder="Enter numeric Shopify order ID"
+                            placeholder="Enter order number, e.g. #1037"
                             inputmode="numeric"
                             autocomplete="off"
                         >
-                        <div class="form-text">Use the numeric Shopify order ID, not the order name shown to customers.</div>
+                        <div class="form-text">Enter the customer-facing order number, for example #1037 or 1037.</div>
                     </div>
                     <div class="col-auto">
                         <button type="submit" class="btn btn-primary">
@@ -443,7 +443,7 @@
 
                     <p class="text-muted mb-0">
                         @if(!empty($search))
-                            No FSWarehouse order matched Shopify Order ID {{ $search }}. Check the ID and try again.
+                            No FSWarehouse order matched Shopify order number {{ $search }}. Check the order number and try again.
                         @else
                             There are currently no orders assigned to your registered fulfillment service.
                         @endif
