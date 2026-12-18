@@ -97,6 +97,17 @@
 
     @endif
 
+    @if(session('warning'))
+        <div class="alert alert-warning alert-dismissible fade show">
+            <i class="bi bi-exclamation-triangle me-1"></i>
+            {{ session('warning') }}
+
+            <button type="button"
+                    class="btn-close"
+                    data-bs-dismiss="alert">
+            </button>
+        </div>
+    @endif
 
     {{-- ============================================================
          ORDER NOT FOUND
@@ -531,6 +542,170 @@
 
                                 </div>
 
+
+                                {{-- =================================================
+                                    CREATE NEW SHIPMENT
+                                ================================================== --}}
+                                @php
+                                    $availableForShipment = collect(
+                                        $fulfillmentOrder['lineItems']['nodes'] ?? []
+                                    )->contains(function ($item) {
+                                        return (int) ($item['remainingQuantity'] ?? 0) > 0;
+                                    });
+
+                                    $fulfillmentOrderNumericId = $fulfillmentOrder['id'] ?? '';
+                                @endphp
+
+                                <div class="card border-primary mt-4">
+                                    <div class="card-header bg-light">
+                                        <h6 class="mb-0">
+                                            <i class="bi bi-box-seam me-1"></i>
+                                            Create New Shipment
+                                        </h6>
+                                    </div>
+
+                                    <div class="card-body">
+                                        @if($availableForShipment)
+
+                                            <form method="POST"
+                                                action="{{ route('orders.shipments.create', [
+                                                    'orderId' => (int) str_replace(
+                                                        'gid://shopify/Order/',
+                                                        '',
+                                                        $order['id']
+                                                    )
+                                                ]) }}">
+
+                                                @csrf
+
+                                                <input type="hidden"
+                                                    name="fulfillment_order_id"
+                                                    value="{{ $fulfillmentOrderNumericId }}">
+
+                                                <h6 class="mb-3">Select products and quantities</h6>
+
+                                                <div class="table-responsive mb-3">
+                                                    <table class="table table-sm table-bordered align-middle">
+                                                        <thead>
+                                                            <tr>
+                                                                <th>Product</th>
+                                                                <th>SKU</th>
+                                                                <th class="text-center">Remaining</th>
+                                                                <th style="width: 150px;">Ship Quantity</th>
+                                                            </tr>
+                                                        </thead>
+
+                                                        <tbody>
+                                                            @foreach(
+                                                                ($fulfillmentOrder['lineItems']['nodes'] ?? [])
+                                                                as $index => $lineItem
+                                                            )
+                                                                @php
+                                                                    $remaining = (int) (
+                                                                        $lineItem['remainingQuantity'] ?? 0
+                                                                    );
+
+                                                                    $product = $lineItem['lineItem'] ?? [];
+                                                                @endphp
+
+                                                                @if($remaining > 0)
+                                                                    <tr>
+                                                                        <td>
+                                                                            {{ $product['name'] ?? '—' }}
+                                                                        </td>
+
+                                                                        <td>
+                                                                            {{ $product['sku'] ?? '—' }}
+                                                                        </td>
+
+                                                                        <td class="text-center">
+                                                                            {{ $remaining }}
+                                                                        </td>
+
+                                                                        <td>
+                                                                            <input type="hidden"
+                                                                                name="line_items[{{ $index }}][id]"
+                                                                                value="{{ $lineItem['id'] }}">
+
+                                                                            <input type="number"
+                                                                                name="line_items[{{ $index }}][quantity]"
+                                                                                class="form-control form-control-sm"
+                                                                                min="0"
+                                                                                max="{{ $remaining }}"
+                                                                                value="{{ old('line_items.' . $index . '.quantity', 0) }}"
+                                                                                required>
+                                                                        </td>
+                                                                    </tr>
+                                                                @endif
+                                                            @endforeach
+                                                        </tbody>
+                                                    </table>
+                                                </div>
+
+                                                <div class="alert alert-info">
+                                                    Enter the quantity included in this package.
+                                                    Leave products not included in this package at zero.
+                                                    Shopify will create a separate fulfillment for this shipment.
+                                                </div>
+
+                                                <hr>
+
+                                                <h6 class="mb-3">Package tracking information</h6>
+
+                                                <div class="row">
+                                                    <div class="col-md-6 mb-3">
+                                                        <label class="form-label">Tracking Number</label>
+                                                        <input type="text"
+                                                            name="tracking_number"
+                                                            class="form-control"
+                                                            value="{{ old('tracking_number') }}"
+                                                            required>
+                                                    </div>
+
+                                                    <div class="col-md-6 mb-3">
+                                                        <label class="form-label">Shipping Carrier</label>
+                                                        <select name="carrier"
+                                                                class="form-select"
+                                                                required>
+                                                            <option value="">Select Carrier</option>
+
+                                                            @foreach(config('shopify.tracking_carriers', []) as $carrier)
+                                                                <option value="{{ $carrier }}"
+                                                                    @selected(old('carrier') === $carrier)>
+                                                                    {{ $carrier }}
+                                                                </option>
+                                                            @endforeach
+                                                        </select>
+                                                    </div>
+
+                                                    <div class="col-12 mb-3">
+                                                        <label class="form-label">
+                                                            Tracking URL
+                                                            <span class="text-muted">(Optional)</span>
+                                                        </label>
+
+                                                        <input type="url"
+                                                            name="tracking_url"
+                                                            class="form-control"
+                                                            value="{{ old('tracking_url') }}"
+                                                            placeholder="https://...">
+                                                    </div>
+                                                </div>
+
+                                                <button type="submit" class="btn btn-primary">
+                                                    <i class="bi bi-plus-circle me-1"></i>
+                                                    Create Shipment
+                                                </button>
+                                            </form>
+
+                                        @else
+                                            <div class="text-muted">
+                                                All products in this fulfillment order have already been fulfilled.
+                                                No additional shipment can be created.
+                                            </div>
+                                        @endif
+                                    </div>
+                                </div>
 
                                 {{-- =================================================
                                      SHIPMENTS / FULFILLMENTS

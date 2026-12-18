@@ -817,6 +817,76 @@ GRAPHQL;
                 );
         }
     }
+    
+    
+    /**
+     * Verify that a fulfillment order belongs to the requested
+     * Shopify order and is assigned to FSWarehouse.
+     */
+    protected function ensureFulfillmentOrderBelongsToFswWarehouseAndOrder(
+        ShopifyToken $shopifyToken,
+        string $fulfillmentOrderId,
+        int $orderId
+    ): void {
+        $locationId = $shopifyToken->fulfillment_location_id;
+
+        if (blank($locationId)) {
+            throw new RuntimeException(
+                'FSWarehouse fulfillment location is not configured.'
+            );
+        }
+
+        $query = <<<'GRAPHQL'
+    query VerifyFswFulfillmentOrder($id: ID!) {
+        fulfillmentOrder(id: $id) {
+            id
+            assignedLocation {
+                location {
+                    id
+                }
+            }
+            order {
+                id
+            }
+        }
+    }
+    GRAPHQL;
+
+        $data = $this->executeForStore(
+            $shopifyToken,
+            $query,
+            ['id' => $fulfillmentOrderId]
+        );
+
+        $fulfillmentOrder = $data['fulfillmentOrder'] ?? null;
+
+        if (!$fulfillmentOrder) {
+            throw new RuntimeException(
+                'Shopify fulfillment order was not found.'
+            );
+        }
+
+        $expectedOrderId = 'gid://shopify/Order/' . $orderId;
+
+        if (
+            ($fulfillmentOrder['order']['id'] ?? null)
+            !== $expectedOrderId
+        ) {
+            throw new RuntimeException(
+                'This fulfillment order does not belong to the requested Shopify order.'
+            );
+        }
+
+        $assignedLocationId =
+            $fulfillmentOrder['assignedLocation']['location']['id'] ?? null;
+
+        if ($assignedLocationId !== $locationId) {
+            throw new RuntimeException(
+                'This fulfillment order is not assigned to FSWarehouse.'
+            );
+        }
+    }
+
 
     /**
      * Make sure a Shopify fulfillment belongs to FSWarehouse.
@@ -890,6 +960,190 @@ GRAPHQL;
         );
     }
 
+
+
+    /**
+     * Create a separate Shopify fulfillment for a new package
+     * and attach that package's tracking information.
+     */
+    public function createShipment(Request $request, int $orderId)
+    {
+        $shopifyToken = $this->getShopifyToken();
+
+        $validated = $request->validate([
+            'fulfillment_order_id' => [
+                'required',
+                'string',
+                'max:255',
+            ],
+            'line_items' => [
+                'required',
+                'array',
+                'min:1',
+            ],
+            'line_items.*.id' => [
+                'required',
+                'string',
+                'max:255',
+            ],
+            'line_items.*.quantity' => [
+                'required',
+                'integer',
+                'min:0',
+            ],
+            'tracking_number' => [
+                'required',
+                'string',
+                'max:255',
+            ],
+            'carrier' => [
+                'required',
+                'string',
+                Rule::in(config('shopify.tracking_carriers', [])),
+            ],
+            'tracking_url' => [
+                'nullable',
+                'url',
+                'max:2048',
+            ],
+        ]);
+
+        try {
+            $fulfillmentOrderId = $validated['fulfillment_order_id'];
+
+            // Verify this fulfillment order belongs to this order
+            // and is assigned to the configured FSWarehouse location.
+            $this->ensureFulfillmentOrderBelongsToFswWarehouseAndOrder(
+                $shopifyToken,
+                $fulfillmentOrderId,
+                $orderId
+            );
+
+            // Retrieve the latest available line item quantities.
+            $availableItems = $this->fulfillmentService
+                ->getFulfillmentOrderLineItems(
+                    $fulfillmentOrderId,
+                    $shopifyToken->id
+                );
+
+            $availableById = collect($availableItems)->keyBy('id');
+
+            $requestedItems = collect($validated['line_items'])
+                ->filter(fn ($item) => (int) $item['quantity'] > 0)
+                ->values();
+
+            if ($requestedItems->isEmpty()) {
+                throw new RuntimeException(
+                    'Please enter a quantity for at least one product.'
+                );
+            }
+
+            // Do not allow the same Shopify line item to be submitted twice.
+            if (
+                $requestedItems->pluck('id')->unique()->count()
+                !== $requestedItems->count()
+            ) {
+                throw new RuntimeException(
+                    'A product line was selected more than once.'
+                );
+            }
+
+            $fulfillmentLineItems = [];
+
+            foreach ($requestedItems as $requestedItem) {
+                $lineItem = $availableById->get($requestedItem['id']);
+
+                if (!$lineItem) {
+                    throw new RuntimeException(
+                        'A selected product does not belong to this fulfillment order.'
+                    );
+                }
+
+                $quantity = (int) $requestedItem['quantity'];
+                $remainingQuantity = (int) $lineItem['remaining_quantity'];
+
+                if ($remainingQuantity <= 0) {
+                    throw new RuntimeException(
+                        'SKU ' . ($lineItem['sku'] ?? 'Unknown')
+                        . ' has no remaining quantity to fulfill.'
+                    );
+                }
+
+                if ($quantity > $remainingQuantity) {
+                    throw new RuntimeException(
+                        'Requested quantity for SKU '
+                        . ($lineItem['sku'] ?? 'Unknown')
+                        . ' exceeds the remaining quantity of '
+                        . $remainingQuantity . '.'
+                    );
+                }
+
+                $fulfillmentLineItems[] = [
+                    'id' => $lineItem['id'],
+                    'quantity' => $quantity,
+                ];
+            }
+
+            // Create a NEW Shopify fulfillment for this package.
+            // Customer notification is disabled during this operation.
+            $fulfillment = $this->fulfillmentService->createFulfillment(
+                fulfillmentOrderId: $fulfillmentOrderId,
+                lineItems: $fulfillmentLineItems,
+                notifyCustomer: false,
+                shopifyTokenId: $shopifyToken->id
+            );
+
+            $newFulfillmentId = $fulfillment['id'] ?? null;
+
+            if (blank($newFulfillmentId)) {
+                throw new RuntimeException(
+                    'Shopify created the fulfillment but did not return its ID.'
+                );
+            }
+
+            // Attach tracking to the NEW fulfillment only.
+            try {
+                $this->fulfillmentService->updateTracking(
+                    fulfillmentId: $newFulfillmentId,
+                    trackingNumber: $validated['tracking_number'],
+                    carrier: $validated['carrier'],
+                    trackingUrl: $validated['tracking_url'] ?? null,
+                    shopifyTokenId: $shopifyToken->id,
+                    notifyCustomer: false
+                );
+            } catch (\Throwable $trackingException) {
+                report($trackingException);
+
+                return redirect()
+                    ->route('orders.show', ['orderId' => $orderId])
+                    ->with(
+                        'warning',
+                        'The new shipment was created in Shopify, but its tracking information could not be saved. '
+                        . 'Do not create this shipment again. Open the new fulfillment and add its tracking information.'
+                    );
+            }
+
+            return redirect()
+                ->route('orders.show', ['orderId' => $orderId])
+                ->with(
+                    'success',
+                    'New shipment created and tracking information saved successfully.'
+                );
+
+        } catch (\Throwable $e) {
+            report($e);
+
+            return redirect()
+                ->route('orders.show', ['orderId' => $orderId])
+                ->withInput()
+                ->with(
+                    'error',
+                    'Unable to create shipment: ' . $e->getMessage()
+                );
+        }
+    }
+
+
     /**
      * Get the configured Shopify token.
      */
@@ -934,4 +1188,5 @@ GRAPHQL;
             $variables
         );
     }
+    
 }

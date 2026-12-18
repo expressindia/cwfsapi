@@ -51,6 +51,14 @@ Route::post( '/orders/{orderId}/fulfillments/{fulfillmentId}/tracking', [OrderCo
     ->name('orders.tracking.update');
 
 
+Route::post(
+    '/orders/{orderId}/shipments',
+    [OrderController::class, 'createShipment']
+)
+    ->whereNumber('orderId')
+    ->middleware('shopify.standalone')
+    ->name('orders.shipments.create');
+
 
 /*
 |--------------------------------------------------------------------------
