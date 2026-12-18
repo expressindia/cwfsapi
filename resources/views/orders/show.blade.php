@@ -141,7 +141,7 @@
 
         
 
-    @else
+    @endif
 
 
     {{-- ============================================================
@@ -722,26 +722,25 @@
                                         @foreach($fulfillmentOrder['fulfillments']['nodes'] as $fulfillment)
 
                                             @php
-                                                $tracking = $fulfillment['trackingInfo'] ?? [];
+                                                // Shopify GraphQL returns trackingInfo as a list.
+                                                // Each entry contains company, number and url.
+                                                $trackingInfo = $fulfillment['trackingInfo'] ?? [];
 
-                                                $trackingNumber =
-                                                    $tracking['number'] ?? null;
+                                                $tracking = is_array($trackingInfo)
+                                                    ? ($trackingInfo[0] ?? [])
+                                                    : [];
 
-                                                $trackingCompany =
-                                                    $tracking['company'] ?? null;
+                                                $trackingNumber = $tracking['number'] ?? null;
+                                                $trackingCompany = $tracking['company'] ?? null;
+                                                $trackingUrl = $tracking['url'] ?? null;
 
-                                                $trackingUrl =
-                                                    $tracking['url'] ?? null;
+                                                $fulfillmentGid = $fulfillment['id'] ?? '';
 
-                                                $fulfillmentGid =
-                                                    $fulfillment['id'] ?? '';
-
-                                                $fulfillmentNumericId =
-                                                    str_replace(
-                                                        'gid://shopify/Fulfillment/',
-                                                        '',
-                                                        $fulfillmentGid
-                                                    );
+                                                $fulfillmentNumericId = str_replace(
+                                                    'gid://shopify/Fulfillment/',
+                                                    '',
+                                                    $fulfillmentGid
+                                                );
                                             @endphp
 
 
@@ -1151,8 +1150,6 @@
 
     </div>
 
-@endif
-
-    </div>
+</div>
 
 @endsection
