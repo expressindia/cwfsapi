@@ -54,6 +54,38 @@
 
         <div class="card-body p-0">
 
+            {{-- Search by Shopify order ID --}}
+            <div class="p-3 border-bottom">
+                <form method="GET" action="{{ route('orders.index') }}" class="row g-2 align-items-end">
+                    <div class="col-md-6 col-lg-4">
+                        <label for="order-search" class="form-label">Search by Shopify Order ID</label>
+                        <input
+                            type="text"
+                            id="order-search"
+                            name="search"
+                            class="form-control"
+                            value="{{ $search ?? request('search') }}"
+                            placeholder="Enter numeric Shopify order ID"
+                            inputmode="numeric"
+                            autocomplete="off"
+                        >
+                        <div class="form-text">Use the numeric Shopify order ID, not the order name shown to customers.</div>
+                    </div>
+                    <div class="col-auto">
+                        <button type="submit" class="btn btn-primary">
+                            <i class="bi bi-search me-1"></i> Search
+                        </button>
+                    </div>
+                    @if(!empty($search))
+                        <div class="col-auto">
+                            <a href="{{ route('orders.index') }}" class="btn btn-outline-secondary">
+                                <i class="bi bi-x-circle me-1"></i> Clear Search
+                            </a>
+                        </div>
+                    @endif
+                </form>
+            </div>
+
             @if(!empty($orders))
 
                 <div class="table-responsive">
@@ -406,18 +438,54 @@
                     </i>
 
                     <h5 class="mt-3">
-                        No FSWarehouse orders found
+                        {{ !empty($search) ? 'No matching order found' : 'No FSWarehouse orders found' }}
                     </h5>
 
                     <p class="text-muted mb-0">
-
-                        There are currently no orders assigned
-                        to your registered fulfillment service.
-
+                        @if(!empty($search))
+                            No FSWarehouse order matched Shopify Order ID {{ $search }}. Check the ID and try again.
+                        @else
+                            There are currently no orders assigned to your registered fulfillment service.
+                        @endif
                     </p>
 
                 </div>
 
+            @endif
+
+            {{-- Cursor-based pagination (hidden for a single-order search) --}}
+            @if(empty($search) && !empty($pageInfo))
+                <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 p-3 border-top">
+                    <div class="text-muted small">
+                        @if(!empty($pageInfo['hasPreviousPage']) || !empty($pageInfo['hasNextPage']))
+                            Browse FSWarehouse orders using the page controls.
+                        @else
+                            @if(!empty($orders)) Showing {{ count($orders) }} orders on this page. @endif
+                        @endif
+                    </div>
+
+                    <div class="d-flex gap-2">
+                        @if(!empty($previousUrl))
+                            <a href="{{ $previousUrl }}" class="btn btn-outline-primary btn-sm">
+                                <i class="bi bi-chevron-left me-1"></i> Previous
+                            </a>
+                        @else
+                            <button type="button" class="btn btn-outline-secondary btn-sm" disabled>
+                                <i class="bi bi-chevron-left me-1"></i> Previous
+                            </button>
+                        @endif
+
+                        @if(!empty($nextUrl))
+                            <a href="{{ $nextUrl }}" class="btn btn-outline-primary btn-sm">
+                                Next <i class="bi bi-chevron-right ms-1"></i>
+                            </a>
+                        @else
+                            <button type="button" class="btn btn-outline-secondary btn-sm" disabled>
+                                Next <i class="bi bi-chevron-right ms-1"></i>
+                            </button>
+                        @endif
+                    </div>
+                </div>
             @endif
 
         </div>

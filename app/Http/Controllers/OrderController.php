@@ -631,12 +631,6 @@ GRAPHQL;
             }
 
             /*
-             * The order information is the same for the matching
-             * FSWarehouse fulfillment orders.
-             */
-            $order = $matchingFulfillmentOrders[0]['order'];
-
-            /*
              * Attach only FSWarehouse fulfillment orders.
              */
             $order['fsFulfillmentOrders'] =
