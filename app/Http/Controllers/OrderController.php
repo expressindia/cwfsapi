@@ -960,6 +960,14 @@ GRAPHQL;
     {
         $shopifyToken = $this->getShopifyToken();
 
+        \Illuminate\Support\Facades\Log::info(
+            'Shipment creation request identifiers',
+            [
+                'route_order_id' => $orderId,
+                'fulfillment_order_id' => $request->input('fulfillment_order_id'),
+            ]
+        );
+
         $validated = $request->validate([
             'fulfillment_order_id' => [
                 'required',
@@ -1113,6 +1121,13 @@ GRAPHQL;
                     );
             }
 
+            \Illuminate\Support\Facades\Log::info(
+                'Shipment creation redirect identifier',
+                [
+                    'redirect_order_id' => $orderId,
+                    'new_fulfillment_id' => $newFulfillmentId,
+                ]
+            );
             return redirect()
                 ->route('orders.show', ['orderId' => $orderId])
                 ->with(
