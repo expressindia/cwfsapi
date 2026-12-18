@@ -739,7 +739,8 @@ GRAPHQL;
                 trackingNumber: $validated['tracking_number'],
                 carrier: $validated['carrier'],
                 trackingUrl: $validated['tracking_url'] ?? null,
-                shopifyTokenId: $shopifyToken->id
+                shopifyTokenId: $shopifyToken->id,
+                notifyCustomer: false
             );
 
             return redirect()
