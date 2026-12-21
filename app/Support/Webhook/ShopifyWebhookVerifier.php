@@ -10,7 +10,7 @@ class ShopifyWebhookVerifier
             return false;
         }
 
-        $secret = config('shopify.client_secret');
+        $secret = config('shopify.webhook_secret');
 
         if (blank($secret)) {
             return false;
