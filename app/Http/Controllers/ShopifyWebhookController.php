@@ -223,4 +223,204 @@ class ShopifyWebhookController extends Controller
 
         return response( 'Accepted', 202 );
     }
+
+
+    /**
+     * Handle FSWarehouse fulfillment service notifications.
+     *
+     * Shopify sends only:
+     * {"kind": "FULFILLMENT_REQUEST"}
+     *
+     * We must retrieve the actual fulfillment orders through GraphQL.
+     */
+    public function fulfillmentOrderNotification(
+        Request $request,
+        ShopifyWebhookVerifier $verifier
+    ): Response {
+        $rawBody = $request->getContent();
+
+        $hmac = $request->header('X-Shopify-Hmac-Sha256');
+        $shop = strtolower(trim(
+            (string) $request->header('X-Shopify-Shop-Domain')
+        ));
+
+        // Verify Shopify signature.
+        if (! $verifier->verify($rawBody, $hmac)) {
+            Log::warning('Invalid Shopify fulfillment service HMAC.', [
+                'shop' => $shop,
+                'endpoint' => $request->path(),
+            ]);
+
+            return response('Unauthorized', 401);
+        }
+
+        // Identify the sandbox or production store from the request.
+        if (blank($shop)) {
+            Log::warning('Fulfillment callback missing shop domain.');
+
+            return response('Missing shop domain', 400);
+        }
+
+        $shopifyToken = ShopifyToken::where(
+            'shop_domain',
+            $shop
+        )->first();
+
+        if (! $shopifyToken || blank($shopifyToken->access_token)) {
+            Log::error('Shopify credentials unavailable for fulfillment callback.', [
+                'shop' => $shop,
+            ]);
+
+            return response('Shopify credentials unavailable', 401);
+        }
+
+        $payload = json_decode($rawBody, true);
+
+        if (! is_array($payload) || empty($payload['kind'])) {
+            Log::warning('Invalid fulfillment service notification payload.', [
+                'shop' => $shop,
+            ]);
+
+            return response('Invalid payload', 400);
+        }
+
+        $kind = $payload['kind'];
+
+        Log::info('Shopify fulfillment service notification received.', [
+            'shop' => $shop,
+            'kind' => $kind,
+        ]);
+
+        // Handle cancellation separately.
+        if ($kind === 'CANCELLATION_REQUEST') {
+            Log::warning(
+                'Shopify cancellation notification received; cancellation processing requires its dedicated workflow.',
+                ['shop' => $shop]
+            );
+
+            // Acknowledge receipt. Do not silently treat this as fulfillment.
+            return response('Cancellation notification received', 200);
+        }
+
+        if ($kind !== 'FULFILLMENT_REQUEST') {
+            Log::warning('Unknown Shopify fulfillment notification kind.', [
+                'shop' => $shop,
+                'kind' => $kind,
+            ]);
+
+            return response('Unsupported notification kind', 400);
+        }
+
+        // Retrieve fulfillment requests assigned to FSWarehouse.
+        $query = <<<'GRAPHQL'
+    query AssignedFulfillmentRequests(
+        $first: Int!
+        $assignmentStatus: FulfillmentOrderAssignmentStatus!
+    ) {
+        assignedFulfillmentOrders(
+            first: $first
+            assignmentStatus: $assignmentStatus
+            sortKey: UPDATED_AT
+        ) {
+            nodes {
+                id
+                status
+                requestStatus
+                updatedAt
+                order {
+                    id
+                    name
+                }
+            }
+        }
+    }
+    GRAPHQL;
+
+        try {
+            $data = app(
+                \App\Services\Shopify\ShopifyGraphQLService::class
+            )->executeWithCredentials(
+                $shopifyToken->shop_domain,
+                $shopifyToken->access_token,
+                $query,
+                [
+                    'first' => 100,
+                    'assignmentStatus' => 'FULFILLMENT_REQUESTED',
+                ]
+            );
+
+            $fulfillmentOrders =
+                $data['assignedFulfillmentOrders']['nodes'] ?? [];
+
+            if (empty($fulfillmentOrders)) {
+                Log::info(
+                    'No pending fulfillment requests found for this store.',
+                    ['shop' => $shop]
+                );
+
+                return response('No pending fulfillment requests', 200);
+            }
+
+            foreach ($fulfillmentOrders as $fulfillmentOrder) {
+                $fulfillmentOrderId = $fulfillmentOrder['id'] ?? null;
+
+                if (blank($fulfillmentOrderId)) {
+                    continue;
+                }
+
+                /*
+                * The fulfillment service notification has no webhook ID.
+                * Generate a deterministic event ID for deduplication.
+                */
+                $eventKey = hash(
+                    'sha256',
+                    implode('|', [
+                        $shop,
+                        $fulfillmentOrderId,
+                        $fulfillmentOrder['updatedAt'] ?? '',
+                        'FULFILLMENT_REQUEST',
+                    ])
+                );
+
+                $event = WebhookEvent::firstOrCreate(
+                    [
+                        'provider' => 'shopify_fulfillment_service',
+                        'webhook_id' => $eventKey,
+                    ],
+                    [
+                        'topic' => 'fulfillment_service/fulfillment_request',
+                        'payload' => $fulfillmentOrder,
+                    ]
+                );
+
+                if ($event->processed_at) {
+                    continue;
+                }
+
+                ProcessShopifyFulfillmentRequest::dispatch(
+                    $event->id,
+                    $fulfillmentOrderId,
+                    $shopifyToken->id
+                );
+
+                Log::info('Fulfillment request queued.', [
+                    'shop' => $shop,
+                    'fulfillment_order_id' => $fulfillmentOrderId,
+                    'shopify_token_id' => $shopifyToken->id,
+                    'webhook_event_id' => $event->id,
+                ]);
+            }
+
+            return response('Fulfillment requests accepted', 200);
+
+        } catch (\Throwable $e) {
+            Log::error('Failed to retrieve Shopify assigned fulfillment orders.', [
+                'shop' => $shop,
+                'error' => $e->getMessage(),
+            ]);
+
+            return response('Unable to process fulfillment notification', 500);
+        }
+    }
+
 }

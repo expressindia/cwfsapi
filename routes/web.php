@@ -97,10 +97,22 @@ Route::get('/callback', [FullscriptOAuthController::class, 'callback'])->name('f
 | Shopify webhook url
 |--------------------------------------------------------------------------
 */
-Route::post( '/webhooks/shopify', [ ShopifyWebhookController::class, 'fulfillmentRequest' ]);
+/*Route::post( '/webhooks/shopify', [ ShopifyWebhookController::class, 'fulfillmentRequest' ]);
 Route::post(
     '/webhooks/shopify/fulfillment_order_notification',
     [ShopifyWebhookController::class, 'fulfillmentRequest']
+);
+*/
+// Standard Shopify webhook
+Route::post(
+    '/webhooks/shopify',
+    [ShopifyWebhookController::class, 'fulfillmentRequest']
+);
+
+// FSWarehouse fulfillment service callback
+Route::post(
+    '/webhooks/shopify/fulfillment_order_notification',
+    [ShopifyWebhookController::class, 'fulfillmentOrderNotification']
 );
 
 /*
