@@ -279,6 +279,11 @@ class ShopifyOAuthController extends Controller
             }
 
             $tokenData = $response->json();
+            Log::info('Shopify OAuth token exchange successful.', [
+                'shop' => $shop,
+                'returned_scopes' => $tokenData['scope'] ?? null,
+                'has_access_token' => filled($tokenData['access_token'] ?? null),
+            ]);
 
             /*
              * -----------------------------------------------------
@@ -339,7 +344,13 @@ class ShopifyOAuthController extends Controller
                     'expires_at' => null,
                 ]
             );
-
+            
+            Log::info('Shopify token saved successfully.', [
+                'shop' => $shopifyToken->shop_domain,
+                'token_id' => $shopifyToken->id,
+                'scope' => $shopifyToken->scope,
+                'updated_at' => $shopifyToken->updated_at,
+            ]);
             /*
              * -----------------------------------------------------
              * 9. Create Laravel authenticated session
