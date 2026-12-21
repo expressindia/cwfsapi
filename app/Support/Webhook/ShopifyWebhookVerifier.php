@@ -1,6 +1,4 @@
-
 <?php
-
 namespace App\Support\Webhook;
 
 class ShopifyWebhookVerifier
@@ -9,13 +7,13 @@ class ShopifyWebhookVerifier
         string $rawBody,
         ?string $providedHmac
     ): bool {
-        if (blank($providedHmac)) {
+        if (empty($providedHmac)) {
             return false;
         }
 
         $secret = config('shopify.client_secret');
 
-        if (blank($secret)) {
+        if (empty($secret)) {
             return false;
         }
 
