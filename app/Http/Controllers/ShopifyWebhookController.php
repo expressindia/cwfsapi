@@ -39,7 +39,7 @@ class ShopifyWebhookController extends Controller
         |--------------------------------------------------------------------------
         */
 
-        if (! $verifier->verify($rawBody, $hmac)) {
+        if (! $verifier->verify($rawBody, $hmac, 'admin')) {
             Log::warning( 'Invalid Shopify webhook HMAC.',
                 [
                     'shop' => $shop,
@@ -245,7 +245,7 @@ class ShopifyWebhookController extends Controller
         ));
 
         // Verify Shopify signature.
-        if (! $verifier->verify($rawBody, $hmac)) {
+        if (! $verifier->verify($rawBody, $hmac, 'app')) {
             Log::warning('Invalid Shopify fulfillment service HMAC.', [
                 'shop' => $shop,
                 'endpoint' => $request->path(),

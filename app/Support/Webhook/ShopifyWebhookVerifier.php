@@ -5,15 +5,20 @@ class ShopifyWebhookVerifier
 {
     public function verify(
         string $rawBody,
-        ?string $providedHmac
+        ?string $providedHmac,
+        string $secretType = 'app'
     ): bool {
-        if (empty($providedHmac)) {
+        if (blank($providedHmac)) {
             return false;
         }
 
-        $secret = config('shopify.client_secret');
+        $secret = match ($secretType) {
+            'admin' => config('shopify.webhook_secret'),
+            'app' => config('shopify.client_secret'),
+            default => null,
+        };
 
-        if (empty($secret)) {
+        if (blank($secret)) {
             return false;
         }
 
