@@ -199,8 +199,13 @@ class ShopifyWebhookController extends Controller
         |--------------------------------------------------------------------------
         */
 
-        if ($event->processed_at) {
-            return response( 'Already processed', 200 );
+        if (! $event->wasRecentlyCreated) {
+            Log::info('Duplicate Shopify webhook ignored.', [
+                'webhook_id' => $webhookId,
+                'fulfillment_order_id' => $fulfillmentOrderId,
+            ]);
+
+            return response('Already received', 200);
         }
 
         /*
@@ -393,7 +398,12 @@ class ShopifyWebhookController extends Controller
                     ]
                 );
 
-                if ($event->processed_at) {
+                if (! $event->wasRecentlyCreated) {
+                    Log::info('Duplicate fulfillment notification ignored.', [
+                        'shop' => $shop,
+                        'fulfillment_order_id' => $fulfillmentOrderId,
+                    ]);
+
                     continue;
                 }
 
