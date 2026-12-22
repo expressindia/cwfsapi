@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\ShopifyToken;
+use App\Support\Shopify\AuthorizedShop;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
@@ -12,6 +13,10 @@ use Throwable;
 
 class ShopifyOAuthController extends Controller
 {
+    public function __construct(
+        protected AuthorizedShop $authorizedShop
+    ) {}
+
     /**
      * Start Shopify OAuth installation.
      *
@@ -40,6 +45,12 @@ class ShopifyOAuthController extends Controller
             ),
             400,
             'Invalid Shopify shop domain.'
+        );
+
+        abort_unless(
+            $this->authorizedShop->matches($shop),
+            403,
+            'This Shopify store is not authorized.'
         );
 
         /*
@@ -82,11 +93,13 @@ class ShopifyOAuthController extends Controller
      */
     public function callback(Request $request): RedirectResponse
     {
+        // Read OAuth parameters from the URL only: that is what Shopify signs.
+        // $request->input() could return unsigned values from a request body.
         Log::info('SHOPIFY OAUTH CALLBACK REACHED', [
-            'shop' => $request->input('shop'),
-            'has_code' => $request->filled('code'),
-            'has_state' => $request->filled('state'),
-            'has_hmac' => $request->filled('hmac'),
+            'shop' => $request->query->getString('shop'),
+            'has_code' => filled($request->query->getString('code')),
+            'has_state' => filled($request->query->getString('state')),
+            'has_hmac' => filled($request->query->getString('hmac')),
         ]);
         /*
          * ---------------------------------------------------------
@@ -94,14 +107,14 @@ class ShopifyOAuthController extends Controller
          * ---------------------------------------------------------
          */
 
-        if ($request->filled('error')) {
+        if (filled($request->query->getString('error'))) {
             return redirect()
                 ->route('dashboard')
                 ->with(
                     'shopify_error',
-                    $request->input(
+                    $request->query->getString(
                         'error_description',
-                        $request->input('error')
+                        $request->query->getString('error')
                     )
                 );
         }
@@ -113,25 +126,25 @@ class ShopifyOAuthController extends Controller
          */
 
         abort_unless(
-            $request->filled('shop'),
+            filled($request->query->getString('shop')),
             400,
             'Shopify shop parameter is missing.'
         );
 
         abort_unless(
-            $request->filled('code'),
+            filled($request->query->getString('code')),
             400,
             'Shopify authorization code is missing.'
         );
 
         abort_unless(
-            $request->filled('state'),
+            filled($request->query->getString('state')),
             400,
             'Shopify OAuth state is missing.'
         );
 
         abort_unless(
-            $request->filled('hmac'),
+            filled($request->query->getString('hmac')),
             400,
             'Shopify OAuth HMAC is missing.'
         );
@@ -144,7 +157,7 @@ class ShopifyOAuthController extends Controller
 
         $shop = strtolower(
             trim(
-                $request->string('shop')->toString()
+                $request->query->getString('shop')
             )
         );
 
@@ -155,6 +168,12 @@ class ShopifyOAuthController extends Controller
             ),
             400,
             'Invalid Shopify shop domain.'
+        );
+
+        abort_unless(
+            $this->authorizedShop->matches($shop),
+            403,
+            'This Shopify store is not authorized.'
         );
 
         /*
@@ -170,7 +189,7 @@ class ShopifyOAuthController extends Controller
             'shopify.oauth_state'
         );
 
-        $receivedState = $request->string('state')->toString();
+        $receivedState = $request->query->getString('state');
 
         abort_unless(
             filled($expectedState)
@@ -208,7 +227,7 @@ class ShopifyOAuthController extends Controller
             (string) config('shopify.client_secret')
         );
 
-        $receivedHmac = $request->string('hmac')->toString();
+        $receivedHmac = $request->query->getString('hmac');
 
         abort_unless(
             hash_equals(
@@ -245,9 +264,7 @@ class ShopifyOAuthController extends Controller
                             'shopify.client_secret'
                         ),
 
-                        'code' => $request
-                            ->string('code')
-                            ->toString(),
+                        'code' => $request->query->getString('code'),
 
                         /*
                          * Explicitly request the non-expiring

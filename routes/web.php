@@ -28,17 +28,17 @@ Route::post('/shopify/fulfillment/register', [ ShopifyController::class, 'regist
 Route::get('/shopify/install', [ ShopifyOAuthController::class, 'install', ])->name('shopify.install');
 Route::get('/shopify/callback', [ ShopifyOAuthController::class, 'callback', ])->name('shopify.callback');
 
-Route::get('/logs', [LogController::class, 'index']) ->name('logs');
-Route::post('logs/clear', [LogController::class, 'clear']) ->name('logs.clear');
-Route::get('/fullscript/status', [FullscriptStatusController::class,'status']) ->name('fullscript.status');
-Route::get('/fullscript/connect', [FullscriptOAuthController::class, 'redirect'])->name('fullscript.connect');
+Route::get('/logs', [LogController::class, 'index'])->middleware('shopify.standalone')->name('logs');
+Route::post('logs/clear', [LogController::class, 'clear'])->middleware('shopify.standalone')->name('logs.clear');
+Route::get('/fullscript/status', [FullscriptStatusController::class,'status'])->middleware('shopify.standalone')->name('fullscript.status');
+Route::get('/fullscript/connect', [FullscriptOAuthController::class, 'redirect'])->middleware('shopify.standalone')->name('fullscript.connect');
 
-Route::post( '/fullscript/refresh', [FullscriptStatusController::class, 'refreshToken'] )->name('fullscript.refresh');
-Route::post( '/fullscript/reconnect', [FullscriptStatusController::class, 'reconnect'])->name('fullscript.reconnect');
+Route::post( '/fullscript/refresh', [FullscriptStatusController::class, 'refreshToken'] )->middleware('shopify.standalone')->name('fullscript.refresh');
+Route::post( '/fullscript/reconnect', [FullscriptStatusController::class, 'reconnect'])->middleware('shopify.standalone')->name('fullscript.reconnect');
 
-Route::get('/fulfillments', [FulfillmentController::class, 'index'])->name('fulfillments.index');
-Route::get('/fulfillments/{fulfillment}', [FulfillmentController::class, 'show'])->name('fulfillments.show');
-Route::get('/webhooks', [WebhookController::class, 'index'])->name('webhooks.index');
+Route::get('/fulfillments', [FulfillmentController::class, 'index'])->middleware('shopify.standalone')->name('fulfillments.index');
+Route::get('/fulfillments/{fulfillment}', [FulfillmentController::class, 'show'])->middleware('shopify.standalone')->name('fulfillments.show');
+Route::get('/webhooks', [WebhookController::class, 'index'])->middleware('shopify.standalone')->name('webhooks.index');
 
 // Order Route 
 Route::get('/orders', [OrderController::class, 'index'])->middleware('shopify.standalone')->name('orders.index');
@@ -68,9 +68,9 @@ Route::post(
 
 Route::get('/products', [ProductsController::class, 'index'])->middleware('shopify.standalone')->name('products.index');
 Route::get('/products/{productId}', [ProductsController::class, 'show'])->middleware('shopify.standalone')->name('products.show');
-Route::post('/products/{productId}/push', [ProductsController::class, 'push'])->name('products.push');
+Route::post('/products/{productId}/push', [ProductsController::class, 'push'])->middleware('shopify.standalone')->name('products.push');
 
-Route::post('/products/push-selected', [ProductsController::class, 'pushSelected'])->name('products.push-selected');
+Route::post('/products/push-selected', [ProductsController::class, 'pushSelected'])->middleware('shopify.standalone')->name('products.push-selected');
 
 /*
 |--------------------------------------------------------------------------

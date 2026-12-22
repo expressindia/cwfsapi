@@ -2,12 +2,17 @@
 
 namespace App\Http\Middleware;
 
+use App\Support\Shopify\AuthorizedShop;
 use Closure;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
 
 class ShopifyStandaloneAuth
 {
+    public function __construct(
+        protected AuthorizedShop $authorizedShop
+    ) {}
+
     /**
      * Handle an incoming request.
      */
@@ -22,7 +27,18 @@ class ShopifyStandaloneAuth
         */
 
         if ($request->session()->get('shopify.authenticated')) {
-            return $next($request);
+            if ($this->authorizedShop->matches(
+                $request->session()->get('shopify.shop_domain')
+            )) {
+                return $next($request);
+            }
+
+            // The session belongs to a store this environment does not serve.
+            $request->session()->forget([
+                'shopify.authenticated',
+                'shopify.shop_domain',
+                'shopify.token_id',
+            ]);
         }
 
         /*
@@ -33,17 +49,25 @@ class ShopifyStandaloneAuth
         | Shopify sends the shop, hmac, timestamp and host parameters
         | when launching a non-embedded app.
         |
+        | They are read from the URL only, because that is what the HMAC covers.
+        |
         */
 
         if (
-            $request->filled('shop')
-            && $request->filled('hmac')
-            && $request->filled('timestamp')
+            filled($request->query->getString('shop'))
+            && filled($request->query->getString('hmac'))
+            && filled($request->query->getString('timestamp'))
         ) {
             $this->validateShopifyLaunch($request);
 
             $shop = strtolower(
-                trim($request->string('shop')->toString())
+                trim($request->query->getString('shop'))
+            );
+
+            abort_unless(
+                $this->authorizedShop->matches($shop),
+                403,
+                'This Shopify store is not authorized.'
             );
 
             return redirect()->route(
@@ -69,7 +93,7 @@ class ShopifyStandaloneAuth
      */
     protected function validateShopifyLaunch(Request $request): void
     {
-        $shop = $request->string('shop')->toString();
+        $shop = $request->query->getString('shop');
 
         abort_unless(
             preg_match(
@@ -101,7 +125,7 @@ class ShopifyStandaloneAuth
             (string) config('shopify.client_secret')
         );
 
-        $receivedHmac = $request->string('hmac')->toString();
+        $receivedHmac = $request->query->getString('hmac');
 
         abort_unless(
             hash_equals($calculatedHmac, $receivedHmac),

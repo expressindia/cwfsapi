@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Jobs\ProcessShopifyFulfillmentRequest;
 use App\Models\ShopifyToken;
 use App\Models\WebhookEvent;
+use App\Support\Shopify\AuthorizedShop;
 use App\Support\Webhook\ShopifyWebhookVerifier;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -12,6 +13,10 @@ use Illuminate\Support\Facades\Log;
 
 class ShopifyWebhookController extends Controller
 {
+    public function __construct(
+        protected AuthorizedShop $authorizedShop
+    ) {}
+
     public function fulfillmentRequest( Request $request, ShopifyWebhookVerifier $verifier ): Response {
         $rawBody = $request->getContent();
         $hmac = $request->header('X-Shopify-Hmac-SHA256');
@@ -56,16 +61,22 @@ class ShopifyWebhookController extends Controller
         | Verify shop domain
         |--------------------------------------------------------------------------
         |
-        | Do NOT compare the shop against config('shopify.store_domain').
-        |
-        | This is a multi-store application. The shop must be resolved
-        | from the ShopifyToken table.
+        | Each environment serves exactly one store: SHOPIFY_STORE_DOMAIN.
+        | Requests from any other store are rejected.
         |
         */
 
         if (blank($shop)) {
             Log::warning( 'Shopify webhook missing shop domain.' );
             return response('Missing shop domain', 400);
+        }
+
+        if (! $this->authorizedShop->matches($shop)) {
+            Log::warning('Shopify webhook rejected: store is not authorized.', [
+                'shop' => $shop,
+            ]);
+
+            return response('Forbidden', 403);
         }
 
         /*
@@ -264,6 +275,14 @@ class ShopifyWebhookController extends Controller
             Log::warning('Fulfillment callback missing shop domain.');
 
             return response('Missing shop domain', 400);
+        }
+
+        if (! $this->authorizedShop->matches($shop)) {
+            Log::warning('Shopify fulfillment callback rejected: store is not authorized.', [
+                'shop' => $shop,
+            ]);
+
+            return response('Forbidden', 403);
         }
 
         $shopifyToken = ShopifyToken::where(
