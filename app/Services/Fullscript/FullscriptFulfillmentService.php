@@ -2,11 +2,15 @@
 
 namespace App\Services\Fullscript;
 
+use App\Exceptions\SubmissionUncertainException;
 use App\Services\FullscriptTokenService;
+use GuzzleHttp\Exception\ConnectException;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use RuntimeException;
+use Throwable;
 
 class FullscriptFulfillmentService
 {
@@ -15,6 +19,12 @@ class FullscriptFulfillmentService
     ) {
     }
 
+    /**
+     * Create a Fullscript order.
+     *
+     * Throws SubmissionUncertainException when Fullscript may have created the
+     * order. Any other exception means that no order was created.
+     */
     public function createOrder(
         array $orderData,
         string $idempotencyKey
@@ -188,23 +198,39 @@ class FullscriptFulfillmentService
             $this->tokenService
                 ->freshAccessToken();
 
-        $response = Http::withToken(
-                $accessToken
-            )
-            ->acceptJson()
-            ->asJson()
-            ->timeout(60)
-            ->withHeaders([
+        try {
+            $response = Http::withToken(
+                    $accessToken
+                )
+                ->acceptJson()
+                ->asJson()
+                ->timeout(60)
+                ->withHeaders([
 
-                'Idempotency-Key' =>
-                    $idempotencyKey,
+                    'Idempotency-Key' =>
+                        $idempotencyKey,
 
-            ])
-            ->post(
-                $baseUrl .
-                '/fulfillment/orders',
-                $payload
+                ])
+                ->post(
+                    $baseUrl .
+                    '/fulfillment/orders',
+                    $payload
+                );
+        } catch (Throwable $exception) {
+            if ($this->neverConnected($exception)) {
+                throw new RuntimeException(
+                    'Unable to connect to Fullscript: ' . $exception->getMessage(),
+                    0,
+                    $exception
+                );
+            }
+
+            throw new SubmissionUncertainException(
+                'No response from Fullscript: ' . $exception->getMessage(),
+                0,
+                $exception
             );
+        }
 
         /* if ($response->failed()) {
 
@@ -226,6 +252,14 @@ class FullscriptFulfillmentService
                 'line_items' => $lineItems,
                 'shipping_method' => $payload['shipping_method'],
             ]);
+
+            // Fullscript refused the order, except for server errors, timeouts
+            // and conflicts: those can occur after the order was created.
+            if ($response->serverError() || in_array($response->status(), [408, 409, 425], true)) {
+                throw new SubmissionUncertainException(
+                    $this->responseMessage($response)
+                );
+            }
 
             throw new RuntimeException(
                 $this->responseMessage($response)
@@ -292,6 +326,18 @@ class FullscriptFulfillmentService
         ]);
 
         return $result;
+    }
+
+    /**
+     * Whether the request failed before anything could be sent.
+     */
+    protected function neverConnected(Throwable $exception): bool
+    {
+        // 6: the host was not found. 7: the connection was refused.
+        // Timeouts are different: the request may have arrived.
+        return $exception instanceof ConnectionException
+            && $exception->getPrevious() instanceof ConnectException
+            && preg_match('/^cURL error [67]:/', $exception->getMessage()) === 1;
     }
 
     protected function responseMessage( Response $response ): string {

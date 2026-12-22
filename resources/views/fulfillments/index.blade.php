@@ -268,6 +268,17 @@
                                         </span>
 
 
+                                    @elseif($fulfillment->submissionProblem())
+
+                                        <span class="badge bg-danger">
+
+                                            <i class="bi bi-exclamation-circle me-1"></i>
+
+                                            {{ $status === 'submission_review' ? 'Submission needs review' : 'Submission failed' }}
+
+                                        </span>
+
+
                                     @else
 
                                         <span class="badge bg-secondary">

@@ -42,6 +42,31 @@
     </div>
 
 
+    @if($fulfillment->submissionProblem())
+
+        <div class="alert alert-danger">
+
+            <strong>
+                {{ $fulfillment->status === 'submission_review' ? 'This submission needs a review.' : 'This order was not sent to Fullscript.' }}
+            </strong>
+
+            <div>
+                {{ $fulfillment->submissionProblem() }}
+            </div>
+
+            @if($fulfillment->status === 'submission_review')
+
+                <div class="mt-2">
+                    Check in Fullscript whether the order exists. It is not sent again automatically.
+                </div>
+
+            @endif
+
+        </div>
+
+    @endif
+
+
     {{-- =========================================================
          Order Information
     ========================================================== --}}

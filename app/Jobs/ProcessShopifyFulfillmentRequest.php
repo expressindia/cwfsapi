@@ -13,8 +13,9 @@ use Throwable;
 class ProcessShopifyFulfillmentRequest implements ShouldQueue
 {
     use Queueable;
-    public int $tries = 3;
-    public int $backoff = 30;
+    public int $tries = 5;
+    public int $timeout = 240;
+    public array $backoff = [30, 60, 300, 900];
 
     public function __construct( public int $webhookEventId, public string $fulfillmentOrderId, public int $shopifyTokenId ) {
     }
@@ -47,7 +48,12 @@ class ProcessShopifyFulfillmentRequest implements ShouldQueue
             return;
         }
 
-        $service->processFulfillmentRequest( $this->fulfillmentOrderId, $this->shopifyTokenId );
+        if (! $service->processFulfillmentRequest( $this->fulfillmentOrderId, $this->shopifyTokenId )) {
+            // Another job is sending this order. Check later that it finished.
+            $this->release( ShopifyFulfillmentService::SUBMISSION_STALE_SECONDS + 30 );
+
+            return;
+        }
 
         $event->update([ 'processed_at' => Carbon::now(), ]);
 
@@ -72,5 +78,7 @@ class ProcessShopifyFulfillmentRequest implements ShouldQueue
                 'error' => $exception->getMessage(),
             ]
         );
+
+        app(ShopifyFulfillmentService::class)->markUnfinishedSubmission( $this->fulfillmentOrderId, $exception->getMessage() );
     }
 }

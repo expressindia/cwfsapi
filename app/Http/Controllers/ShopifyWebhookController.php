@@ -229,7 +229,7 @@ class ShopifyWebhookController extends Controller
         |
         */
 
-        ProcessShopifyFulfillmentRequest::dispatch( $event->id, (string) $fulfillmentOrderId, $shopifyToken->id);
+        $this->queueFulfillmentRequest( $event, (string) $fulfillmentOrderId, $shopifyToken->id );
 
         /*
         |--------------------------------------------------------------------------
@@ -426,11 +426,7 @@ class ShopifyWebhookController extends Controller
                     continue;
                 }
 
-                ProcessShopifyFulfillmentRequest::dispatch(
-                    $event->id,
-                    $fulfillmentOrderId,
-                    $shopifyToken->id
-                );
+                $this->queueFulfillmentRequest( $event, $fulfillmentOrderId, $shopifyToken->id );
 
                 Log::info('Fulfillment request queued.', [
                     'shop' => $shop,
@@ -449,6 +445,20 @@ class ShopifyWebhookController extends Controller
             ]);
 
             return response('Unable to process fulfillment notification', 500);
+        }
+    }
+
+    /**
+     * Queue a request. When that fails, forget the event: otherwise Shopify's
+     * next delivery would be ignored as a duplicate and the order would be lost.
+     */
+    protected function queueFulfillmentRequest( WebhookEvent $event, string $fulfillmentOrderId, int $shopifyTokenId ): void {
+        try {
+            ProcessShopifyFulfillmentRequest::dispatch( $event->id, $fulfillmentOrderId, $shopifyTokenId );
+        } catch (\Throwable $exception) {
+            $event->delete();
+
+            throw $exception;
         }
     }
 

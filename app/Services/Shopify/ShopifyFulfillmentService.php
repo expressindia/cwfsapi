@@ -2,14 +2,21 @@
 
 namespace App\Services\Shopify;
 
+use App\Exceptions\SubmissionUncertainException;
 use App\Models\FulfillmentOrder;
 use App\Models\ShopifyToken;
 use App\Services\Fullscript\FullscriptFulfillmentService;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 use RuntimeException;
+use Throwable;
 
 class ShopifyFulfillmentService
 {
+    /** Longer than the job timeout: after this, a submission was interrupted. */
+    public const SUBMISSION_STALE_SECONDS = 300;
+
     public function __construct( protected ShopifyGraphQLService $shopify, protected FullscriptFulfillmentService $fullscript ) {
     }
 
@@ -56,7 +63,17 @@ class ShopifyFulfillmentService
     |--------------------------------------------------------------------------
     */
 
-    public function processFulfillmentRequest( string $fulfillmentOrderId, int $shopifyTokenId ): array {
+    /**
+     * Send a Shopify fulfillment order to Fullscript, at most once.
+     *
+     * Safe to run repeatedly and at the same time: it continues with the first
+     * unfinished step, and an order with an unknown result is never sent again.
+     *
+     * Pass $reviewed = true to continue after a person has checked the order.
+     *
+     * Returns false when another process is sending this order.
+     */
+    public function processFulfillmentRequest( string $fulfillmentOrderId, int $shopifyTokenId, bool $reviewed = false ): bool {
 
         /*
         |--------------------------------------------------------------------------
@@ -142,6 +159,42 @@ class ShopifyFulfillmentService
 
         if (! $fulfillmentOrder) {
             throw new RuntimeException( 'Shopify fulfillment order not found: ' . $fulfillmentOrderId );
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | Continue an Earlier Submission
+        |--------------------------------------------------------------------------
+        |
+        | Read this after the Shopify request: the Fullscript order ID is always
+        | saved before Shopify is asked to accept.
+        |
+        */
+
+        $localFulfillmentOrder = FulfillmentOrder::firstWhere( 'shopify_fulfillment_order_id', $fulfillmentOrderId );
+
+        if ($localFulfillmentOrder?->status === FulfillmentOrder::SUBMISSION_REVIEW && ! $reviewed) {
+            Log::warning( 'Fulfillment order needs a review and was not sent.', [
+                'shopify_fulfillment_order_id' => $fulfillmentOrderId,
+            ] );
+
+            return true;
+        }
+
+        if (filled($localFulfillmentOrder?->fullscript_order_id)) {
+            $this->continueSubmission( $localFulfillmentOrder, $fulfillmentOrder, $shopifyTokenId );
+
+            return true;
+        }
+
+        if ($localFulfillmentOrder && ! $this->canBeSubmitted($localFulfillmentOrder)) {
+            return $this->checkInterruptedSubmission( $localFulfillmentOrder );
+        }
+
+        if (! $this->isWaitingForAcceptance( $fulfillmentOrder['status'] ?? null, $fulfillmentOrder['requestStatus'] ?? null )) {
+            $this->skipSubmission( $fulfillmentOrder, $localFulfillmentOrder );
+
+            return true;
         }
 
         /*
@@ -369,23 +422,63 @@ class ShopifyFulfillmentService
 
         /*
         |--------------------------------------------------------------------------
+        | Claim the Order
+        |--------------------------------------------------------------------------
+        |
+        | Only one process can win this. It is saved before sending, so an
+        | interrupted submission is never mistaken for one that was not sent.
+        |
+        */
+
+        $localFulfillmentOrder = FulfillmentOrder::createOrFirst(
+            [
+                'shopify_fulfillment_order_id' => $fulfillmentOrderId,
+            ],
+            [
+                'shopify_order_id' => $fulfillmentOrder['order']['id'] ?? null,
+                'shopify_order_name' => $fulfillmentOrder['order']['name'] ?? null,
+                'status' => FulfillmentOrder::SUBMISSION_PENDING,
+            ]
+        );
+
+        $claimed = FulfillmentOrder::whereKey($localFulfillmentOrder->id)
+            ->whereNull('fullscript_order_id')
+            ->whereIn('status', [FulfillmentOrder::SUBMISSION_PENDING, FulfillmentOrder::SUBMISSION_FAILED])
+            ->update(['status' => FulfillmentOrder::SUBMITTING]);
+
+        if ($claimed !== 1) {
+            Log::info( 'Fulfillment order is already being sent to Fullscript.', [
+                'shopify_fulfillment_order_id' => $fulfillmentOrderId,
+            ] );
+
+            return false;
+        }
+
+        $localFulfillmentOrder->refresh();
+
+        /*
+        |--------------------------------------------------------------------------
         | Send Order to Fullscript
         |--------------------------------------------------------------------------
         */
 
-        $fullscriptResult = $this->fullscript->createOrder( $orderData, $fulfillmentOrderId );
+        try {
+            $fullscriptResult = $this->fullscript->createOrder( $orderData, $fulfillmentOrderId );
+        } catch (SubmissionUncertainException $exception) {
+            $this->markSubmission( $localFulfillmentOrder, FulfillmentOrder::SUBMISSION_REVIEW,
+                'Fullscript may have received this order. ' . $exception->getMessage() );
+
+            return true;
+        } catch (Throwable $exception) {
+            // Fullscript has no order, so a retry may send it.
+            $this->markSubmission( $localFulfillmentOrder, FulfillmentOrder::SUBMISSION_FAILED, $exception->getMessage() );
+
+            throw $exception;
+        }
 
         /*
         |--------------------------------------------------------------------------
-        | Accept Shopify Fulfillment Request
-        |--------------------------------------------------------------------------
-        */
-
-        $this->acceptFulfillmentRequest( $fulfillmentOrderId, 'Fullscript fulfillment request accepted.', $shopifyTokenId );
-
-        /*
-        |--------------------------------------------------------------------------
-        | Extract Fullscript Order ID
+        | Save the Fullscript Order ID Before Anything Else
         |--------------------------------------------------------------------------
         */
 
@@ -393,25 +486,159 @@ class ShopifyFulfillmentService
 
         $fullscriptOrderId = $fullscriptResponse['order_id'] ?? $fullscriptResponse['order']['id'] ?? $fullscriptResponse['fulfillment_order']['id'] ?? $fullscriptResponse['id'] ?? null;
 
-        /*
-        |--------------------------------------------------------------------------
-        | Save Shopify ↔ Fullscript Relationship
-        |--------------------------------------------------------------------------
-        */
+        if (blank($fullscriptOrderId)) {
+            $localFulfillmentOrder->update(['fullscript_response' => $fullscriptResult]);
+            $this->markSubmission( $localFulfillmentOrder, FulfillmentOrder::SUBMISSION_REVIEW,
+                'Fullscript answered without an order ID.' );
 
-        
-        $localFulfillmentOrder = FulfillmentOrder::updateOrCreate(
-            [
+            return true;
+        }
+
+        try {
+            retry( 3, fn () => $localFulfillmentOrder->update([
+                'fullscript_order_id' => (string) $fullscriptOrderId,
+                'status' => FulfillmentOrder::AWAITING_ACCEPTANCE,
+                'fullscript_response' => $fullscriptResult,
+            ]), 500 );
+        } catch (Throwable $exception) {
+            // The order stays "submitting", so it is not sent again.
+            Log::critical( 'Fullscript created an order, but its ID could not be saved.', [
                 'shopify_fulfillment_order_id' => $fulfillmentOrderId,
+                'fullscript_order_id' => $fullscriptOrderId,
+            ] );
+
+            throw $exception;
+        }
+
+        $this->completeSubmission( $localFulfillmentOrder, $fulfillmentOrder['requestStatus'] ?? null, $shopifyTokenId );
+
+        return true;
+    }
+
+    /**
+     * Whether Shopify is still waiting for an answer to its request.
+     */
+    protected function isWaitingForAcceptance( ?string $status, ?string $requestStatus ): bool {
+        return $status === 'OPEN' && $requestStatus === 'SUBMITTED';
+    }
+
+    protected function canBeSubmitted( FulfillmentOrder $localFulfillmentOrder ): bool {
+        return in_array(
+            $localFulfillmentOrder->status,
+            [FulfillmentOrder::SUBMISSION_PENDING, FulfillmentOrder::SUBMISSION_FAILED],
+            true
+        );
+    }
+
+    /**
+     * The order was sent before, but has no Fullscript order ID.
+     *
+     * Returns false while the other process can still be running.
+     */
+    protected function checkInterruptedSubmission( FulfillmentOrder $localFulfillmentOrder ): bool {
+        if (
+            $localFulfillmentOrder->status === FulfillmentOrder::SUBMITTING
+            && $localFulfillmentOrder->updated_at->gt( now()->subSeconds(self::SUBMISSION_STALE_SECONDS) )
+        ) {
+            return false;
+        }
+
+        $this->markSubmission( $localFulfillmentOrder, FulfillmentOrder::SUBMISSION_REVIEW,
+            'The submission was interrupted, so Fullscript may have received this order.', [$localFulfillmentOrder->status] );
+
+        return true;
+    }
+
+    /**
+     * Shopify is not waiting for this order, so do not send it.
+     */
+    protected function skipSubmission( array $fulfillmentOrder, ?FulfillmentOrder $localFulfillmentOrder ): void {
+        $status = $fulfillmentOrder['status'] ?? null;
+        $requestStatus = $fulfillmentOrder['requestStatus'] ?? null;
+
+        Log::warning( 'Shopify fulfillment order was not sent to Fullscript: it is not waiting for acceptance.', [
+            'shopify_fulfillment_order_id' => $fulfillmentOrder['id'],
+            'status' => $status,
+            'request_status' => $requestStatus,
+        ] );
+
+        // Nothing is expected from Fullscript anymore.
+        if (
+            in_array($status, ['CANCELLED', 'CLOSED'], true)
+            || in_array($requestStatus, ['REJECTED', 'CANCELLATION_ACCEPTED', 'CLOSED', 'UNSUBMITTED'], true)
+        ) {
+            return;
+        }
+
+        $localFulfillmentOrder ??= FulfillmentOrder::createOrFirst(
+            [
+                'shopify_fulfillment_order_id' => $fulfillmentOrder['id'],
             ],
             [
                 'shopify_order_id' => $fulfillmentOrder['order']['id'] ?? null,
                 'shopify_order_name' => $fulfillmentOrder['order']['name'] ?? null,
-                'fullscript_order_id' => $fullscriptOrderId,
-                'status' => 'submitted',
-                'fullscript_response' => $fullscriptResult,
+                'status' => FulfillmentOrder::SUBMISSION_PENDING,
             ]
         );
+
+        $this->markSubmission( $localFulfillmentOrder, FulfillmentOrder::SUBMISSION_REVIEW,
+            "No Fullscript order is saved, and Shopify is not waiting for acceptance (status {$status}, request {$requestStatus}).",
+            [FulfillmentOrder::SUBMISSION_PENDING, FulfillmentOrder::SUBMISSION_FAILED] );
+    }
+
+    /**
+     * Fullscript already has this order: finish the remaining steps only.
+     */
+    protected function continueSubmission( FulfillmentOrder $localFulfillmentOrder, array $fulfillmentOrder, int $shopifyTokenId ): void {
+        if (in_array( $localFulfillmentOrder->status, [FulfillmentOrder::AWAITING_ACCEPTANCE, FulfillmentOrder::SUBMISSION_REVIEW], true )) {
+            $this->completeSubmission( $localFulfillmentOrder, $fulfillmentOrder['requestStatus'] ?? null, $shopifyTokenId );
+
+            return;
+        }
+
+        // Another job may have finished after Shopify was read, so read it again.
+        $state = $this->getFulfillmentOrderState( $localFulfillmentOrder->shopify_fulfillment_order_id, $shopifyTokenId );
+
+        if ($this->isWaitingForAcceptance( $state['status'], $state['request_status'] )) {
+            $this->markSubmission( $localFulfillmentOrder, FulfillmentOrder::SUBMISSION_REVIEW,
+                'Shopify requested this order again, but Fullscript already has it.' );
+
+            return;
+        }
+
+        Log::info( 'Fulfillment order was already sent to Fullscript.', [
+            'shopify_fulfillment_order_id' => $localFulfillmentOrder->shopify_fulfillment_order_id,
+            'fullscript_order_id' => $localFulfillmentOrder->fullscript_order_id,
+        ] );
+    }
+
+    /**
+     * Accept the request in Shopify and save the details. Never sends an order.
+     */
+    protected function completeSubmission( FulfillmentOrder $localFulfillmentOrder, ?string $requestStatus, int $shopifyTokenId ): void {
+        $fulfillmentOrderId = $localFulfillmentOrder->shopify_fulfillment_order_id;
+        $fullscriptOrderId = $localFulfillmentOrder->fullscript_order_id;
+        $shopifyOrderId = $localFulfillmentOrder->shopify_order_id;
+
+        if ($requestStatus !== 'ACCEPTED') {
+            try {
+                $this->acceptFulfillmentRequest( $fulfillmentOrderId, 'Fullscript fulfillment request accepted.', $shopifyTokenId );
+            } catch (Throwable $exception) {
+                // An earlier request may have been accepted without us knowing.
+                $state = $this->getFulfillmentOrderState( $fulfillmentOrderId, $shopifyTokenId );
+
+                if ($this->isWaitingForAcceptance( $state['status'], $state['request_status'] )) {
+                    throw $exception;
+                }
+
+                if ($state['request_status'] !== 'ACCEPTED') {
+                    $this->markSubmission( $localFulfillmentOrder, FulfillmentOrder::SUBMISSION_REVIEW,
+                        "Fullscript has this order, but Shopify did not accept it (status {$state['status']}, request {$state['request_status']})." );
+
+                    return;
+                }
+            }
+        }
 
         /*
         |--------------------------------------------------------------------------
@@ -479,8 +706,6 @@ class ShopifyFulfillmentService
         |--------------------------------------------------------------------------
         */
 
-        $shopifyOrderId = $fulfillmentOrder['order']['id'] ?? null;
-
         if (filled($fullscriptOrderId) && filled($shopifyOrderId)) {
 
             try {
@@ -491,7 +716,7 @@ class ShopifyFulfillmentService
 
                 Log::error('Failed to save Fullscript Order ID to Shopify order.', [
                     'shopify_order_id' => $shopifyOrderId,
-                    'shopify_order_name' => $fulfillmentOrder['order']['name'] ?? null,
+                    'shopify_order_name' => $localFulfillmentOrder->shopify_order_name,
                     'fullscript_order_id' => $fullscriptOrderId,
                     'error' => $e->getMessage(),
                 ]);
@@ -507,21 +732,68 @@ class ShopifyFulfillmentService
 
         }
 
-        /*
-        |--------------------------------------------------------------------------
-        | Log Successful Submission
-        |--------------------------------------------------------------------------
-        */
+        // Do not replace a status that was set by a shipment in the meantime.
+        FulfillmentOrder::whereKey($localFulfillmentOrder->id)
+            ->whereIn('status', [FulfillmentOrder::AWAITING_ACCEPTANCE, FulfillmentOrder::SUBMISSION_REVIEW])
+            ->update(['status' => FulfillmentOrder::SUBMITTED]);
 
         Log::info( 'Shopify fulfillment successfully submitted to Fullscript.',
             [
                 'shopify_fulfillment_order_id' => $fulfillmentOrderId,
-                'shopify_order_name' => $fulfillmentOrder['order']['name'] ?? null,
+                'shopify_order_name' => $localFulfillmentOrder->shopify_order_name,
                 'fullscript_order_id' => $fullscriptOrderId,
             ]
         );
+    }
 
-        return $fullscriptResult;
+    /**
+     * No retries are left: make an unfinished submission visible.
+     */
+    public function markUnfinishedSubmission( string $fulfillmentOrderId, string $reason ): void {
+        $localFulfillmentOrder = FulfillmentOrder::firstWhere( 'shopify_fulfillment_order_id', $fulfillmentOrderId );
+
+        if ($localFulfillmentOrder) {
+            $this->markSubmission( $localFulfillmentOrder, FulfillmentOrder::SUBMISSION_REVIEW, 'The submission did not finish. ' . $reason,
+                [FulfillmentOrder::SUBMITTING, FulfillmentOrder::AWAITING_ACCEPTANCE] );
+        }
+    }
+
+    /**
+     * Save why a submission failed or needs a review.
+     *
+     * Pass $expected to do nothing when another job changed the status first.
+     */
+    protected function markSubmission( FulfillmentOrder $localFulfillmentOrder, string $status, string $message, ?array $expected = null ): void {
+        $message = Str::limit( $message, 1000 );
+
+        $saved = DB::transaction( function () use ( $localFulfillmentOrder, $status, $message, $expected ) {
+            $current = FulfillmentOrder::lockForUpdate()->findOrFail( $localFulfillmentOrder->id );
+
+            if ($expected !== null && ! in_array( $current->status, $expected, true )) {
+                return false;
+            }
+
+            return $current->update([
+                'status' => $status,
+                'fullscript_response' => array_merge( $current->fullscript_response ?? [], [
+                    'submission_problem' => ['message' => $message, 'at' => now()->toIso8601String()],
+                ] ),
+            ]);
+        } );
+
+        $localFulfillmentOrder->refresh();
+
+        if (! $saved) {
+            return;
+        }
+
+        Log::error( 'Fulfillment order submission problem.', [
+            'shopify_fulfillment_order_id' => $localFulfillmentOrder->shopify_fulfillment_order_id,
+            'shopify_order_name' => $localFulfillmentOrder->shopify_order_name,
+            'fullscript_order_id' => $localFulfillmentOrder->fullscript_order_id,
+            'status' => $status,
+            'reason' => $message,
+        ] );
     }
 
     /**
@@ -694,6 +966,7 @@ class ShopifyFulfillmentService
                     fulfillmentOrder(id: $id) {
                         id
                         status
+                        requestStatus
                         lineItems(first: 100) {
                             pageInfo { hasNextPage }
                             nodes {
@@ -736,6 +1009,7 @@ class ShopifyFulfillmentService
 
         return [
             'status' => $fulfillmentOrder['status'] ?? null,
+            'request_status' => $fulfillmentOrder['requestStatus'] ?? null,
             'line_items' => $fulfillmentOrder['lineItems']['nodes'] ?? [],
             'fulfillments' => $fulfillmentOrder['fulfillments']['nodes'] ?? [],
         ];
