@@ -209,6 +209,147 @@
 
 
     {{-- =========================================================
+         Shipments
+    ========================================================== --}}
+
+    <div class="card dashboard-card mb-4">
+
+        <div class="card-body p-4">
+
+            <div class="d-flex align-items-center mb-4">
+
+                <div class="status-icon success me-3">
+
+                    <i class="bi bi-boxes"></i>
+
+                </div>
+
+                <div>
+
+                    <h5 class="mb-1">
+                        Shipments ({{ $fulfillment->shipments->count() }})
+                    </h5>
+
+                    <small class="text-muted">
+                        Every package with its own products, tracking and Shopify fulfillment
+                    </small>
+
+                </div>
+
+            </div>
+
+
+            @if($fulfillment->shipments->isEmpty())
+
+                <p class="text-muted mb-0">
+                    @if($fulfillment->hasUnmigratedShipments())
+                        This order has shipment data from before the shipment update. It is shown below until it is migrated.
+                    @else
+                        No shipments received yet.
+                    @endif
+                </p>
+
+            @else
+
+                <div class="table-responsive">
+
+                    <table class="table align-middle mb-0">
+
+                        <thead>
+                            <tr>
+                                <th>Shipment</th>
+                                <th>Products</th>
+                                <th>Tracking</th>
+                                <th>Status</th>
+                                <th>Shopify Fulfillment</th>
+                                <th>Dates</th>
+                            </tr>
+                        </thead>
+
+                        <tbody>
+
+                            @foreach($fulfillment->shipments as $shipment)
+
+                                <tr>
+
+                                    <td>
+                                        <strong>{{ $shipment->shipment_number ?? ucfirst($shipment->kind) }}</strong>
+                                        <small class="text-muted d-block">ID {{ $shipment->id }}</small>
+                                    </td>
+
+                                    <td>
+                                        @forelse($shipment->shipped_skus ?? [] as $item)
+                                            <div>{{ $item['sku'] ?? '-' }} &times; {{ $item['quantity'] ?? 0 }}</div>
+                                        @empty
+                                            -
+                                        @endforelse
+                                    </td>
+
+                                    <td>
+                                        <div>{{ $shipment->carrier ?? '-' }}</div>
+
+                                        @foreach($shipment->tracking_numbers ?? [] as $index => $number)
+                                            @php
+                                                $url = $shipment->tracking_urls[$index] ?? null;
+                                            @endphp
+
+                                            @if($url && \Illuminate\Support\Str::isUrl($url, ['http', 'https']))
+                                                <a href="{{ $url }}" target="_blank" rel="noopener noreferrer" class="d-block">{{ $number }}</a>
+                                            @else
+                                                <div>{{ $number }}</div>
+                                            @endif
+                                        @endforeach
+
+                                        @foreach($shipment->tracking_history ?? [] as $previous)
+                                            <small class="text-muted d-block">
+                                                Previously: {{ $previous['carrier'] ?? '-' }}
+                                                {{ implode(', ', $previous['numbers'] ?? []) }}
+                                                (changed by {{ $previous['replaced_by'] ?? '-' }})
+                                            </small>
+                                        @endforeach
+                                    </td>
+
+                                    <td>
+                                        <span @class([
+                                            'badge',
+                                            'bg-success' => $shipment->status === 'fulfilled',
+                                            'bg-danger' => $shipment->status === 'needs_review',
+                                            'bg-secondary' => ! in_array($shipment->status, ['fulfilled', 'needs_review'], true),
+                                        ])>{{ ucfirst(str_replace('_', ' ', $shipment->status)) }}</span>
+
+                                        @if($shipment->last_error)
+                                            <small class="text-muted d-block text-break">{{ $shipment->last_error }}</small>
+                                        @endif
+                                    </td>
+
+                                    <td>
+                                        <code class="text-break">{{ $shipment->shopify_fulfillment_id ?? '-' }}</code>
+                                    </td>
+
+                                    <td>
+                                        <small class="d-block">Shipped: {{ $shipment->shipped_at?->format('Y-m-d H:i') ?? '-' }}</small>
+                                        <small class="d-block">Delivered: {{ $shipment->delivered_at?->format('Y-m-d H:i') ?? '-' }}</small>
+                                        <small class="d-block">Customer notified: {{ $shipment->notified_at?->format('Y-m-d H:i') ?? '-' }}</small>
+                                    </td>
+
+                                </tr>
+
+                            @endforeach
+
+                        </tbody>
+
+                    </table>
+
+                </div>
+
+            @endif
+
+        </div>
+
+    </div>
+
+
+    {{-- =========================================================
          Fullscript Event
     ========================================================== --}}
 

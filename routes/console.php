@@ -13,6 +13,19 @@ app(Schedule::class)
     ->command('fullscript:refresh --if-expiring')
     ->everyMinute()
     ->withoutOverlapping();
+
+// Continue with Fullscript events and shipments that did not finish.
+app(Schedule::class)
+    ->command('shipments:recover')
+    ->everyFiveMinutes()
+    ->withoutOverlapping();
+
+// Find shipments whose webhook never arrived.
+app(Schedule::class)
+    ->command('shipments:recover --open-orders')
+    ->daily()
+    ->withoutOverlapping();
+
 /*
 Need to add 
 app(Schedule::class)

@@ -61,7 +61,8 @@ class ShopifyGraphQLService
         string $storeDomain,
         string $accessToken,
         string $query,
-        array $variables = []
+        array $variables = [],
+        bool $retry = true
     ): array {
         if (blank($storeDomain)) {
             throw new RuntimeException(
@@ -79,18 +80,22 @@ class ShopifyGraphQLService
             $storeDomain,
             $accessToken,
             $query,
-            $variables
+            $variables,
+            $retry
         );
     }
 
     /**
      * Send the actual Shopify GraphQL request.
+     *
+     * Pass $retry = false for mutations that must not run twice.
      */
     protected function sendRequest(
         string $storeDomain,
         string $accessToken,
         string $query,
-        array $variables = []
+        array $variables = [],
+        bool $retry = true
     ): array {
         $url = sprintf(
             'https://%s/admin/api/%s/graphql.json',
@@ -111,7 +116,7 @@ class ShopifyGraphQLService
 
         $response = Http::timeout(60)
             ->retry(
-                3,
+                $retry ? 3 : 1,
                 1000,
                 throw: false
             )

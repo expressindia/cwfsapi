@@ -2,7 +2,10 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\FulfillmentOrder;
+use App\Models\FulfillmentShipment;
 use App\Models\ShopifyToken;
+use App\Services\Fulfillment\ShipmentSyncService;
 use App\Services\Shopify\ShopifyFulfillmentService;
 use App\Services\Shopify\ShopifyGraphQLService;
 use Illuminate\Http\Request;
@@ -13,7 +16,8 @@ class OrderController extends Controller
 {
     public function __construct(
         protected ShopifyGraphQLService $shopify,
-        protected ShopifyFulfillmentService $fulfillmentService
+        protected ShopifyFulfillmentService $fulfillmentService,
+        protected ShipmentSyncService $shipments
     ) {
     }
 
@@ -791,7 +795,8 @@ GRAPHQL;
              */
             $this->ensureFulfillmentBelongsToFswWarehouse(
                 $shopifyToken,
-                $fulfillmentGid
+                $fulfillmentGid,
+                $orderId
             );
 
             $this->fulfillmentService->updateTracking(
@@ -802,6 +807,19 @@ GRAPHQL;
                 shopifyTokenId: $shopifyToken->id,
                 notifyCustomer: false
             );
+
+            // Keep the correction and the previous tracking on this package only.
+            $shipment = FulfillmentShipment::firstWhere('shopify_fulfillment_id', $fulfillmentGid);
+
+            if ($shipment) {
+                $shipment->changeTracking([
+                    'carrier' => $validated['carrier'],
+                    'numbers' => [$validated['tracking_number']],
+                    'urls' => [$validated['tracking_url'] ?? null],
+                ], 'staff');
+                $shipment->tracking_synced_at = now();
+                $shipment->save();
+            }
 
             return redirect()
                 ->route('orders.show', [
@@ -898,11 +916,16 @@ GRAPHQL;
 
 
     /**
-     * Make sure a Shopify fulfillment belongs to FSWarehouse.
+     * Make sure a Shopify fulfillment belongs to the requested order
+     * and to FSWarehouse.
+     *
+     * The fulfillment is read directly, because assignedFulfillmentOrders
+     * does not return completed fulfillment orders.
      */
     protected function ensureFulfillmentBelongsToFswWarehouse(
         ShopifyToken $shopifyToken,
-        string $fulfillmentGid
+        string $fulfillmentGid,
+        int $orderId
     ): void {
         $locationId = $shopifyToken->fulfillment_location_id;
 
@@ -913,27 +936,18 @@ GRAPHQL;
         }
 
         $query = <<<'GRAPHQL'
-query FindFswWarehouseFulfillment(
-    $first: Int
-    $locationIds: [ID!]
-) {
-    assignedFulfillmentOrders(
-        first: $first
-        locationIds: $locationIds
-    ) {
-        nodes {
+query VerifyFswFulfillment($id: ID!) {
+    fulfillment(id: $id) {
+        id
+        order {
             id
-
-            assignedLocation {
-                location {
-                    id
-                    name
-                }
-            }
-
-            fulfillments(first: 10) {
-                nodes {
-                    id
+        }
+        fulfillmentOrders(first: 10) {
+            nodes {
+                assignedLocation {
+                    location {
+                        id
+                    }
                 }
             }
         }
@@ -944,32 +958,23 @@ GRAPHQL;
         $data = $this->executeForStore(
             $shopifyToken,
             $query,
-            [
-                'first' => 100,
-                'locationIds' => [$locationId],
-            ]
+            ['id' => $fulfillmentGid]
         );
 
-        foreach (
-            ($data['assignedFulfillmentOrders']['nodes'] ?? [])
-            as $fulfillmentOrder
+        $fulfillment = $data['fulfillment'] ?? null;
+
+        $locationIds = collect($fulfillment['fulfillmentOrders']['nodes'] ?? [])
+            ->pluck('assignedLocation.location.id');
+
+        if (
+            ($fulfillment['order']['id'] ?? null) !== 'gid://shopify/Order/' . $orderId
+            || ! $locationIds->contains($locationId)
         ) {
-            foreach (
-                ($fulfillmentOrder['fulfillments']['nodes'] ?? [])
-                as $fulfillment
-            ) {
-                if (($fulfillment['id'] ?? null) === $fulfillmentGid) {
-                    return;
-                }
-            }
+            throw new RuntimeException(
+                'This fulfillment does not belong to FSWarehouse.'
+            );
         }
-
-        throw new RuntimeException(
-            'This fulfillment does not belong to FSWarehouse.'
-        );
     }
-
-
 
     /**
      * Create a separate Shopify fulfillment for a new package
@@ -1101,44 +1106,65 @@ GRAPHQL;
                 ];
             }
 
-            // Create a NEW Shopify fulfillment for this package.
-            // Customer notification is disabled during this operation.
-            $fulfillment = $this->fulfillmentService->createFulfillment(
-                fulfillmentOrderId: $fulfillmentOrderId,
-                lineItems: $fulfillmentLineItems,
-                notifyCustomer: false,
-                shopifyTokenId: $shopifyToken->id
+            // Create a NEW Shopify fulfillment for this package, with its
+            // tracking in the same request. No customer notification is sent.
+            $trackingInfo = array_filter([
+                'number' => $validated['tracking_number'],
+                'company' => $validated['carrier'],
+                'url' => $validated['tracking_url'] ?? null,
+            ]);
+
+            $localOrder = FulfillmentOrder::firstWhere(
+                'shopify_fulfillment_order_id',
+                $fulfillmentOrderId
             );
 
-            $newFulfillmentId = $fulfillment['id'] ?? null;
+            $fulfillment = null;
 
-            if (blank($newFulfillmentId)) {
-                throw new RuntimeException(
-                    'Shopify created the fulfillment but did not return its ID.'
-                );
-            }
-
-            // Attach tracking to the NEW fulfillment only.
-            try {
-                $this->fulfillmentService->updateTracking(
-                    fulfillmentId: $newFulfillmentId,
-                    trackingNumber: $validated['tracking_number'],
-                    carrier: $validated['carrier'],
-                    trackingUrl: $validated['tracking_url'] ?? null,
+            $create = function () use (
+                &$fulfillment,
+                $fulfillmentOrderId,
+                $fulfillmentLineItems,
+                $shopifyToken,
+                $trackingInfo
+            ) {
+                $fulfillment = $this->fulfillmentService->createFulfillment(
+                    fulfillmentOrderId: $fulfillmentOrderId,
+                    lineItems: $fulfillmentLineItems,
+                    notifyCustomer: false,
                     shopifyTokenId: $shopifyToken->id,
-                    notifyCustomer: false
+                    trackingInfo: $trackingInfo
                 );
-            } catch (\Throwable $trackingException) {
-                report($trackingException);
+            };
 
-                return redirect()
-                    ->route('orders.show', ['orderId' => $orderId])
-                    ->with(
-                        'warning',
-                        'The new shipment was created in Shopify, but its tracking information could not be saved. '
-                        . 'Do not create this shipment again. Open the new fulfillment and add its tracking information.'
+            if (! $localOrder) {
+                $create();
+            } elseif (! $this->shipments->withLock($localOrder, $create)) {
+                throw new RuntimeException(
+                    'This order is being updated automatically. Please try again in a minute.'
+                );
+            } else {
+                try {
+                    $this->shipments->recordManual(
+                        $localOrder,
+                        $fulfillment['id'],
+                        $requestedItems->map(fn ($item) => [
+                            'sku' => $availableById->get($item['id'])['sku'],
+                            'quantity' => (int) $item['quantity'],
+                        ])->all(),
+                        [
+                            'carrier' => $validated['carrier'],
+                            'numbers' => [$validated['tracking_number']],
+                            'urls' => [$validated['tracking_url'] ?? null],
+                        ]
                     );
+                } catch (\Throwable $recordException) {
+                    // Shopify is already correct; do not suggest creating it again.
+                    report($recordException);
+                }
             }
+
+            $newFulfillmentId = $fulfillment['id'] ?? null;
 
             \Illuminate\Support\Facades\Log::info(
                 'Shipment creation redirect identifier',

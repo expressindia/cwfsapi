@@ -14,6 +14,8 @@ class FulfillmentController extends Controller
     }
     public function show(FulfillmentOrder $fulfillment)
     {
+        $fulfillment->load(['shipments' => fn ($query) => $query->orderBy('id')]);
+
         return view('fulfillments.show', compact('fulfillment'));
     }
 }

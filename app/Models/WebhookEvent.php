@@ -18,6 +18,12 @@ class WebhookEvent extends Model
 
         'processed_at',
 
+        'attempts',
+
+        'next_attempt_at',
+
+        'last_error',
+
     ];
 
     protected $casts = [
@@ -25,6 +31,8 @@ class WebhookEvent extends Model
         'payload' => 'array',
 
         'processed_at' => 'datetime',
+
+        'next_attempt_at' => 'datetime',
 
     ];
 }

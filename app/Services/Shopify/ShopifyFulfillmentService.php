@@ -38,14 +38,15 @@ class ShopifyFulfillmentService
      * Execute Shopify GraphQL using the credentials belonging
      * to the Shopify store that generated the webhook.
      */
-    protected function executeForStore( int $shopifyTokenId, string $query,  array $variables = [] ): array {
+    protected function executeForStore( int $shopifyTokenId, string $query,  array $variables = [], bool $retry = true ): array {
         $token = $this->getShopifyToken( $shopifyTokenId );
 
         return $this->shopify->executeWithCredentials(
             $token->shop_domain,
             $token->access_token,
             $query,
-            $variables
+            $variables,
+            $retry
         );
     }
 
@@ -684,9 +685,104 @@ class ShopifyFulfillmentService
     }
 
     /**
-     * Create a Shopify fulfillment for a fulfillment order.
+     * Get what is still unfulfilled and which fulfillments already exist
+     * for a Shopify fulfillment order.
      */
-    public function createFulfillment( string $fulfillmentOrderId, array $lineItems, bool $notifyCustomer = true, ?int $shopifyTokenId = null ): array {
+    public function getFulfillmentOrderState( string $fulfillmentOrderId, int $shopifyTokenId ): array {
+        $query = <<<'GRAPHQL'
+                query GetFulfillmentOrderState($id: ID!) {
+                    fulfillmentOrder(id: $id) {
+                        id
+                        status
+                        lineItems(first: 100) {
+                            pageInfo { hasNextPage }
+                            nodes {
+                                id
+                                sku
+                                remainingQuantity
+                            }
+                        }
+                        fulfillments(first: 50) {
+                            pageInfo { hasNextPage }
+                            nodes {
+                                id
+                                status
+                                trackingInfo {
+                                    company
+                                    number
+                                    url
+                                }
+                            }
+                        }
+                    }
+                }
+                GRAPHQL;
+
+        $data = $this->executeForStore( $shopifyTokenId, $query, ['id' => $fulfillmentOrderId] );
+
+        $fulfillmentOrder = $data['fulfillmentOrder'] ?? null;
+
+        if (! $fulfillmentOrder) {
+            throw new RuntimeException( 'Shopify fulfillment order not found: ' . $fulfillmentOrderId );
+        }
+
+        // A partial view could hide an existing fulfillment and cause a duplicate.
+        if (
+            ( $fulfillmentOrder['lineItems']['pageInfo']['hasNextPage'] ?? false )
+            || ( $fulfillmentOrder['fulfillments']['pageInfo']['hasNextPage'] ?? false )
+        ) {
+            throw new RuntimeException( 'Shopify fulfillment order is too large to process safely: ' . $fulfillmentOrderId );
+        }
+
+        return [
+            'status' => $fulfillmentOrder['status'] ?? null,
+            'line_items' => $fulfillmentOrder['lineItems']['nodes'] ?? [],
+            'fulfillments' => $fulfillmentOrder['fulfillments']['nodes'] ?? [],
+        ];
+    }
+
+    /**
+     * Get the SKU and quantity of every item in a Shopify fulfillment.
+     */
+    public function getFulfillmentItems( string $fulfillmentId, int $shopifyTokenId ): array {
+        $query = <<<'GRAPHQL'
+                query GetFulfillmentItems($id: ID!) {
+                    fulfillment(id: $id) {
+                        id
+                        fulfillmentLineItems(first: 100) {
+                            nodes {
+                                quantity
+                                lineItem {
+                                    id
+                                    sku
+                                }
+                            }
+                        }
+                    }
+                }
+                GRAPHQL;
+
+        $data = $this->executeForStore( $shopifyTokenId, $query, ['id' => $fulfillmentId] );
+
+        if (empty($data['fulfillment'])) {
+            throw new RuntimeException( 'Shopify fulfillment not found: ' . $fulfillmentId );
+        }
+
+        return collect( $data['fulfillment']['fulfillmentLineItems']['nodes'] ?? [] )
+            ->map( fn ($node) => [
+                'sku' => $node['lineItem']['sku'] ?? null,
+                'quantity' => (int) ( $node['quantity'] ?? 0 ),
+            ] )
+            ->all();
+    }
+
+    /**
+     * Create a Shopify fulfillment for a fulfillment order.
+     *
+     * Pass $trackingInfo to save the tracking in the same request, so the
+     * customer receives one notification that already contains it.
+     */
+    public function createFulfillment( string $fulfillmentOrderId, array $lineItems, bool $notifyCustomer = true, ?int $shopifyTokenId = null, ?array $trackingInfo = null ): array {
 
         if (blank($fulfillmentOrderId)) {
             throw new RuntimeException( 'Shopify fulfillment order ID is required.' );
@@ -753,6 +849,10 @@ class ShopifyFulfillmentService
             ],
         ];
 
+        if (filled($trackingInfo)) {
+            $variables['fulfillment']['trackingInfo'] = $trackingInfo;
+        }
+
         Log::info( 'Creating Shopify fulfillment.',
             [
                 'shopify_fulfillment_order_id' => $fulfillmentOrderId,
@@ -762,7 +862,9 @@ class ShopifyFulfillmentService
             ]
         );
 
-        $data = $this->executeForStore( $shopifyTokenId, $mutation,  $variables  );
+        // Never repeat this request automatically: Shopify may have created the
+        // fulfillment even when the response was lost.
+        $data = $this->executeForStore( $shopifyTokenId, $mutation,  $variables, false );
 
         Log::info( 'Shopify fulfillment creation GraphQL response.',
             [
@@ -827,7 +929,8 @@ class ShopifyFulfillmentService
     ?string $carrier = null,
     ?string $trackingUrl = null,
     ?int $shopifyTokenId = null,
-    bool $notifyCustomer = true
+    bool $notifyCustomer = true,
+    ?array $trackingInfo = null
 ): array {
 
         if (blank($fulfillmentId)) {
@@ -848,16 +951,18 @@ class ShopifyFulfillmentService
         |--------------------------------------------------------------------------
         */
 
-        $trackingInfo = [
-            'number' =>  $trackingNumber,
-        ];
+        if ($trackingInfo === null) {
+            $trackingInfo = [
+                'number' =>  $trackingNumber,
+            ];
 
-        if (filled($carrier)) {
-            $trackingInfo['company'] = $carrier;
-        }
+            if (filled($carrier)) {
+                $trackingInfo['company'] = $carrier;
+            }
 
-        if (filled($trackingUrl)) {
-            $trackingInfo['url'] =  $trackingUrl;
+            if (filled($trackingUrl)) {
+                $trackingInfo['url'] =  $trackingUrl;
+            }
         }
 
         /*
