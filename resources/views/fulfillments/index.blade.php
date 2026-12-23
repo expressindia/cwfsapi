@@ -82,13 +82,42 @@
 
                         <i class="bi bi-check-circle me-1"></i>
 
-                        {{ $fulfillments->total() }} Orders
+                        {{ $fulfillments->total() }} {{ Str::plural('Order', $fulfillments->total()) }}
 
                     </span>
 
                 @endif
 
             </div>
+
+
+            {{-- Search --}}
+            <form method="GET" action="{{ route('fulfillments.index') }}" class="row g-2 align-items-end mb-4">
+                <div class="col-md-6 col-lg-5">
+                    <label for="fulfillment-search" class="form-label">Search Fulfillments</label>
+                    <input
+                        type="text"
+                        id="fulfillment-search"
+                        name="search"
+                        class="form-control"
+                        value="{{ $search }}"
+                        placeholder="Order number, Fullscript order ID or tracking number"
+                        autocomplete="off"
+                    >
+                </div>
+                <div class="col-auto">
+                    <button type="submit" class="btn btn-primary">
+                        <i class="bi bi-search me-1"></i> Search
+                    </button>
+                </div>
+                @if($search !== '')
+                    <div class="col-auto">
+                        <a href="{{ route('fulfillments.index') }}" class="btn btn-outline-secondary">
+                            <i class="bi bi-x-circle me-1"></i> Clear Search
+                        </a>
+                    </div>
+                @endif
+            </form>
 
 
             {{-- =================================================
@@ -376,12 +405,16 @@
 
 
                     <h5 class="mb-2">
-                        No Fulfillment Orders
+                        {{ $search !== '' ? 'No Matching Orders' : 'No Fulfillment Orders' }}
                     </h5>
 
 
                     <p class="text-muted mb-0">
-                        No fulfillment orders have been created yet.
+                        @if($search !== '')
+                            No fulfillment orders match "{{ $search }}".
+                        @else
+                            No fulfillment orders have been created yet.
+                        @endif
                     </p>
 
                 </div>

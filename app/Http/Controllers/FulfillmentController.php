@@ -3,14 +3,20 @@
 namespace App\Http\Controllers;
 
 use App\Models\FulfillmentOrder;
+use Illuminate\Http\Request;
 
 class FulfillmentController extends Controller
 {
-    public function index()
+    public function index(Request $request)
     {
-        $fulfillments = FulfillmentOrder::latest()->paginate(25);
+        $search = trim($request->query->getString('search'));
 
-        return view('fulfillments.index', compact('fulfillments'));
+        $fulfillments = FulfillmentOrder::query()
+            ->when($search !== '', fn ($query) => $query->search($search))
+            ->latest()
+            ->paginate(25);
+
+        return view('fulfillments.index', compact('fulfillments', 'search'));
     }
     public function show(FulfillmentOrder $fulfillment)
     {
