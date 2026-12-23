@@ -2,6 +2,7 @@
 
 namespace App\Services\Shopify;
 
+use App\Exceptions\ShopifyAccessDeniedException;
 use App\Exceptions\SubmissionUncertainException;
 use App\Models\FulfillmentOrder;
 use App\Models\ShopifyToken;
@@ -139,12 +140,24 @@ class ShopifyFulfillmentService
         }
         GRAPHQL;
 
-        $data = $this->executeForStore( $shopifyTokenId,
-            $query,
-            [
-                'id' => $fulfillmentOrderId,
-            ]
-        );
+        try {
+            $data = $this->executeForStore( $shopifyTokenId,
+                $query,
+                [
+                    'id' => $fulfillmentOrderId,
+                ]
+            );
+        } catch (ShopifyAccessDeniedException $exception) {
+            if (! $this->belongsToAnotherService( $exception, $fulfillmentOrderId, $shopifyTokenId )) {
+                throw $exception;
+            }
+
+            Log::info( 'Fulfillment request skipped: it belongs to another fulfillment service.', [
+                'shopify_fulfillment_order_id' => $fulfillmentOrderId,
+            ] );
+
+            return true;
+        }
 
         Log::info(
             'Shopify fulfillment order GraphQL response.',
@@ -513,6 +526,54 @@ class ShopifyFulfillmentService
         $this->completeSubmission( $localFulfillmentOrder, $fulfillmentOrder['requestStatus'] ?? null, $shopifyTokenId );
 
         return true;
+    }
+
+    /**
+     * Whether Shopify refused this order because another fulfillment service
+     * handles it. Shopify also notifies the app about those requests.
+     *
+     * Losing access to our own orders looks the same, so this is only true when
+     * an earlier order at our location can still be read.
+     */
+    protected function belongsToAnotherService( ShopifyAccessDeniedException $exception, string $fulfillmentOrderId, int $shopifyTokenId ): bool {
+        if (! $exception->denied( 'fulfillmentOrder' )) {
+            return false;
+        }
+
+        $locationId = $this->getShopifyToken( $shopifyTokenId )->fulfillment_location_id;
+
+        if ( blank($locationId) || FulfillmentOrder::where( 'shopify_fulfillment_order_id', $fulfillmentOrderId )->exists() ) {
+            return false;
+        }
+
+        $query = <<<'GRAPHQL'
+                query CheckFulfillmentOrderAccess($id: ID!) {
+                    fulfillmentOrder(id: $id) {
+                        assignedLocation {
+                            location {
+                                id
+                            }
+                        }
+                    }
+                }
+                GRAPHQL;
+
+        // One of these may have been moved to another location since.
+        $knownOrderIds = FulfillmentOrder::whereNotNull( 'fullscript_order_id' )->latest( 'id' )->limit( 3 )->pluck( 'shopify_fulfillment_order_id' );
+
+        foreach ($knownOrderIds as $knownOrderId) {
+            try {
+                $data = $this->executeForStore( $shopifyTokenId, $query, ['id' => $knownOrderId] );
+            } catch (ShopifyAccessDeniedException) {
+                continue;
+            }
+
+            if (data_get( $data, 'fulfillmentOrder.assignedLocation.location.id' ) === $locationId) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

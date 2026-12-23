@@ -53,6 +53,13 @@ class OrderSubmissionTest extends TestCase
     /** How the next accept requests end: lost, throttled or refused */
     private array $acceptResults = [];
 
+    /** Fulfillment orders Shopify does not let the app read */
+    private array $deniedOrders = [];
+
+    private array $deniedPath = ['fulfillmentOrder'];
+
+    private ?string $locationId = 'gid://shopify/Location/1';
+
     private ?Closure $duringSend = null;
 
     private ?Closure $duringAccept = null;
@@ -85,7 +92,7 @@ class OrderSubmissionTest extends TestCase
         Http::preventStrayRequests();
         Http::fake(fn (Request $request) => str_contains($request->url(), 'fullscript.test')
             ? $this->fullscriptResponse($request)
-            : $this->shopifyResponse($request['query']));
+            : $this->shopifyResponse($request['query'], $request['variables']['id'] ?? null));
     }
 
     public function test_an_order_is_sent_saved_and_accepted(): void
@@ -449,7 +456,68 @@ class OrderSubmissionTest extends TestCase
         $this->get('/fulfillments/'.$this->order()->id)->assertOk()->assertSee('Fullscript may have received this order.');
     }
 
+    // Requests for other fulfillment services
+
+    public function test_a_request_for_another_service_is_skipped(): void
+    {
+        $this->existing('submitted', 'FS-OLD', 'gid://shopify/FulfillmentOrder/8');
+        $this->existing('submitted', 'FS-MOVED', 'gid://shopify/FulfillmentOrder/9');
+        $this->deniedOrders = [self::ID, 'gid://shopify/FulfillmentOrder/9'];
+
+        $job = $this->runJob();
+
+        $this->assertNotNull(WebhookEvent::find($job->webhookEventId)->processed_at);
+        $this->assertNothingSent();
+        $this->assertDatabaseMissing('fulfillment_orders', ['shopify_fulfillment_order_id' => self::ID]);
+    }
+
+    public static function realAccessProblems(): array
+    {
+        $known = 'gid://shopify/FulfillmentOrder/9';
+
+        return [
+            'earlier orders cannot be read either' => [fn ($test) => $test->deniedOrders[] = $known],
+            'there is no earlier order to compare with' => [fn () => FulfillmentOrder::query()->delete()],
+            'the earlier order is at another location' => [fn ($test) => $test->locationId = 'gid://shopify/Location/2'],
+            'no location is known' => [function ($test) {
+                ShopifyToken::query()->update(['fulfillment_location_id' => null]);
+                $test->locationId = null;
+            }],
+            'only part of the order was refused' => [fn ($test) => $test->deniedPath = ['fulfillmentOrder', 'order', 'shippingAddress']],
+            'the order was handled here before' => [fn ($test) => $test->existing(FulfillmentOrder::AWAITING_ACCEPTANCE, 'FS1')],
+        ];
+    }
+
+    #[DataProvider('realAccessProblems')]
+    public function test_a_real_access_problem_still_fails(Closure $problem): void
+    {
+        $this->existing('submitted', 'FS-OLD', 'gid://shopify/FulfillmentOrder/9');
+        $this->deniedOrders = [self::ID];
+        $problem($this);
+
+        $job = $this->runJob(fails: true);
+
+        $this->assertNull(WebhookEvent::find($job->webhookEventId)->processed_at);
+        $this->assertNothingSent();
+    }
+
+    public function test_an_order_is_sent_once_access_is_restored(): void
+    {
+        $this->deniedOrders = [self::ID];
+        $job = $this->runJob(fails: true);
+
+        $this->deniedOrders = [];
+        $this->attempt($job);
+
+        $this->assertSubmittedOnce();
+    }
+
     // Helpers
+
+    private function assertNothingSent(): void
+    {
+        $this->assertSame([0, 0], [$this->sends, $this->acceptRequests]);
+    }
 
     private function assertSubmittedOnce(): void
     {
@@ -469,12 +537,12 @@ class OrderSubmissionTest extends TestCase
         return FulfillmentOrder::sole();
     }
 
-    private function existing(string $status, ?string $fullscriptOrderId = null): void
+    private function existing(string $status, ?string $fullscriptOrderId = null, string $id = self::ID): void
     {
         FulfillmentOrder::create([
             'shopify_order_id' => 'gid://shopify/Order/1',
             'shopify_order_name' => '#1',
-            'shopify_fulfillment_order_id' => self::ID,
+            'shopify_fulfillment_order_id' => $id,
             'fullscript_order_id' => $fullscriptOrderId,
             'status' => $status,
         ]);
@@ -572,7 +640,7 @@ class OrderSubmissionTest extends TestCase
         return new ConnectionException($previous->getMessage(), 0, $previous);
     }
 
-    private function shopifyResponse(string $query)
+    private function shopifyResponse(string $query, ?string $id)
     {
         $data = fn (array $data) => Http::response(['data' => $data]);
 
@@ -603,13 +671,21 @@ class OrderSubmissionTest extends TestCase
                 : $data(['fulfillmentOrderAcceptFulfillmentRequest' => ['fulfillmentOrder' => ['id' => self::ID], 'userErrors' => []]]);
         }
 
+        if (in_array($id, $this->deniedOrders, true)) {
+            return Http::response(['data' => ['fulfillmentOrder' => null], 'errors' => [[
+                'message' => "Access denied: You don't have the required permissions for this operation.",
+                'extensions' => ['code' => 'ACCESS_DENIED', 'objectType' => 'FulfillmentOrder'],
+                'path' => $this->deniedPath,
+            ]]]);
+        }
+
         $line = ['id' => 'L1', 'sku' => 'SKU-A', 'remainingQuantity' => 2, 'totalQuantity' => 2];
         $order = [
             'id' => self::ID,
             'status' => $this->status,
             'requestStatus' => $this->requestStatus,
             'updatedAt' => '2026-12-22T11:00:00Z',
-            'assignedLocation' => ['location' => ['id' => 'gid://shopify/Location/1', 'name' => 'FSWarehouse']],
+            'assignedLocation' => ['location' => ['id' => $this->locationId, 'name' => 'FSWarehouse']],
             'lineItems' => ['nodes' => [$line], 'edges' => [['node' => $line]]],
             'order' => [
                 'id' => 'gid://shopify/Order/1',

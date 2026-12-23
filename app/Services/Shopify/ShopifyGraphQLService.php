@@ -2,6 +2,7 @@
 
 namespace App\Services\Shopify;
 
+use App\Exceptions\ShopifyAccessDeniedException;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
 
@@ -147,13 +148,23 @@ class ShopifyGraphQLService
          * Handle GraphQL-level errors.
          */
         if (! empty($body['errors'])) {
-            throw new RuntimeException(
-                'Shopify GraphQL error: ' .
+            $message = 'Shopify GraphQL error: ' .
                 json_encode(
                     $body['errors'],
                     JSON_PRETTY_PRINT
-                )
-            );
+                );
+
+            $denied = collect($body['errors'])
+                ->where('extensions.code', 'ACCESS_DENIED');
+
+            if ($denied->isNotEmpty()) {
+                throw new ShopifyAccessDeniedException(
+                    $message,
+                    $denied->pluck('path')->filter()->values()->all()
+                );
+            }
+
+            throw new RuntimeException($message);
         }
 
         return $body['data'] ?? [];
