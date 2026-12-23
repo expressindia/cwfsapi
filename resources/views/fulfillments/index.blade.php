@@ -93,7 +93,7 @@
 
             {{-- Search --}}
             <form method="GET" action="{{ route('fulfillments.index') }}" class="row g-2 align-items-end mb-4">
-                <div class="col-md-6 col-lg-5">
+                <div class="col-12 col-xl-5">
                     <label for="fulfillment-search" class="form-label">Search Fulfillments</label>
                     <input
                         type="text"
@@ -106,11 +106,19 @@
                     >
                 </div>
                 <div class="col-auto">
+                    <label for="fulfillment-from" class="form-label">Created From</label>
+                    <input type="date" id="fulfillment-from" name="from" class="form-control" value="{{ $from }}">
+                </div>
+                <div class="col-auto">
+                    <label for="fulfillment-to" class="form-label">Created To</label>
+                    <input type="date" id="fulfillment-to" name="to" class="form-control" value="{{ $to }}">
+                </div>
+                <div class="col-auto">
                     <button type="submit" class="btn btn-primary">
                         <i class="bi bi-search me-1"></i> Search
                     </button>
                 </div>
-                @if($search !== '')
+                @if($filtered)
                     <div class="col-auto">
                         <a href="{{ route('fulfillments.index') }}" class="btn btn-outline-secondary">
                             <i class="bi bi-x-circle me-1"></i> Clear Search
@@ -405,13 +413,13 @@
 
 
                     <h5 class="mb-2">
-                        {{ $search !== '' ? 'No Matching Orders' : 'No Fulfillment Orders' }}
+                        {{ $filtered ? 'No Matching Orders' : 'No Fulfillment Orders' }}
                     </h5>
 
 
                     <p class="text-muted mb-0">
-                        @if($search !== '')
-                            No fulfillment orders match "{{ $search }}".
+                        @if($filtered)
+                            No fulfillment orders match your search.
                         @else
                             No fulfillment orders have been created yet.
                         @endif
