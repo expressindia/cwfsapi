@@ -446,6 +446,84 @@ class MultipleShipmentTest extends TestCase
         $this->assertSame(['waiting', 'needs_review'], $order->shipments()->orderBy('id')->pluck('status')->all());
     }
 
+    public function test_repeated_checks_of_a_replacement_do_not_block_the_other_packages(): void
+    {
+        $order = $this->order(['SKU-A' => 1, 'SKU-B' => 1]);
+        $this->fullscriptShipments = [$this->package('WS1', 'TRACK-1', ['SKU-A' => 1])];
+        $this->fullscriptReplacements = [$this->replacement([null, ['SKU-A' => 1]])];
+
+        ProcessFullscriptShipment::dispatch($order->id);
+        ProcessFullscriptShipment::dispatch($order->id);
+
+        $this->fullscriptShipments[] = $this->package('WS2', 'TRACK-2', ['SKU-B' => 1]);
+        ProcessFullscriptShipment::dispatch($order->id);
+
+        $this->assertCount(2, $this->fulfillments);
+        $replacement = $order->shipments()->where('kind', 'replacement')->sole();
+        $this->assertSame([['sku' => 'SKU-A', 'quantity' => 1]], $replacement->shipped_skus);
+        $this->assertSame('needs_review', $replacement->status);
+
+        // The same package, now with tracking.
+        $this->fullscriptReplacements = [$this->replacement(['TRACK-3', ['SKU-A' => 1]])];
+        ProcessFullscriptShipment::dispatch($order->id);
+        ProcessFullscriptShipment::dispatch($order->id);
+
+        $shipped = $order->shipments()->where('kind', 'replacement')->sole();
+        $this->assertTrue($shipped->is($replacement));
+        $this->assertSame(['TRACK-3'], $shipped->tracking_numbers);
+        $this->assertNotNull($shipped->shipped_at);
+        $this->assertCount(2, $this->fulfillments);
+        $this->assertSame(2, $this->emails);
+    }
+
+    public function test_every_package_of_a_replacement_is_recorded(): void
+    {
+        $order = $this->order(['SKU-A' => 2]);
+        $this->fullscriptReplacements = [
+            $this->replacement(['TRACK-1', ['SKU-A' => 1]], [null, ['SKU-A' => 1]]),
+            $this->replacement(['TRACK-2', ['SKU-B' => 1]]),
+        ];
+
+        ProcessFullscriptShipment::dispatch($order->id);
+        ProcessFullscriptShipment::dispatch($order->id);
+
+        $this->assertSame(
+            [['TRACK-1'], null, ['TRACK-2']],
+            $order->shipments()->orderBy('id')->get()->pluck('tracking_numbers')->all()
+        );
+        $this->assertSame(0, $this->createRequests);
+    }
+
+    public function test_an_empty_replacement_record_from_before_is_completed(): void
+    {
+        $order = $this->order(['SKU-A' => 1]);
+        $old = $order->shipments()->create([
+            'shipment_key' => 'unidentified:'.sha1('[]'),
+            'kind' => 'replacement',
+            'status' => FulfillmentShipment::NEEDS_REVIEW,
+        ]);
+        $this->fullscriptReplacements = [$this->replacement(['TRACK-1', ['SKU-A' => 1]])];
+
+        ProcessFullscriptShipment::dispatch($order->id);
+        ProcessFullscriptShipment::dispatch($order->id);
+
+        $this->assertTrue($order->shipments()->sole()->is($old));
+        $this->assertSame(['TRACK-1'], $old->fresh()->tracking_numbers);
+        $this->assertSame([['sku' => 'SKU-A', 'quantity' => 1]], $old->fresh()->shipped_skus);
+        $this->assertSame('needs_review', $old->fresh()->status);
+    }
+
+    public function test_a_package_without_any_number_can_be_checked_repeatedly(): void
+    {
+        $order = $this->order(['SKU-A' => 1]);
+        $this->fullscriptShipments = [$this->package('', null, ['SKU-A' => 1])];
+
+        ProcessFullscriptShipment::dispatch($order->id);
+        ProcessFullscriptShipment::dispatch($order->id);
+
+        $this->assertSame('needs_review', $order->shipments()->sole()->status);
+    }
+
     // Existing Shopify fulfillments
 
     public function test_an_existing_fulfillment_is_linked_only_when_the_items_match(): void
@@ -727,6 +805,29 @@ class MultipleShipmentTest extends TestCase
                 array_keys($items),
                 $items
             ),
+        ];
+    }
+
+    /**
+     * Fullscript's real format: every replacement has its own shipments list.
+     */
+    private function replacement(array ...$packages): array
+    {
+        return [
+            'created_at' => '2026-12-21T16:38:45.000-05:00',
+            'shipping_address' => ['firstname' => 'Test'],
+            'shipments' => array_map(fn (array $package) => [
+                'state' => $package[0] ? 'shipped' : 'pending',
+                'tracking_number' => $package[0],
+                'tracking_url' => $package[0] ? "https://carrier.test/{$package[0]}" : null,
+                'shipped_at' => $package[0] ? '2026-12-22T18:35:02.000-05:00' : null,
+                'delivered_at' => null,
+                'line_items' => array_map(
+                    fn ($sku, $quantity) => ['sku' => $sku, 'quantity' => $quantity],
+                    array_keys($package[1]),
+                    $package[1]
+                ),
+            ], $packages),
         ];
     }
 

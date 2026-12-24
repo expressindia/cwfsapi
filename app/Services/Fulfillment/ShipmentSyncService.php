@@ -135,11 +135,18 @@ class ShipmentSyncService
      */
     public function record(FulfillmentOrder $order, array $package, bool $authoritative): FulfillmentShipment
     {
-        $shipment = $this->findRecorded($order, $package) ?? new FulfillmentShipment([
+        $key = $package['key'] ?? ShipmentNormalizer::fallbackKey($package);
+
+        $shipment = $this->findRecorded($order, $package, $key) ?? new FulfillmentShipment([
             'fulfillment_order_id' => $order->id,
-            'shipment_key' => $package['key'] ?? 'unidentified:'.sha1(json_encode($package['shipped_skus'])),
+            'shipment_key' => $key,
             'kind' => $package['kind'],
         ]);
+
+        // A replacement saved before its items or tracking were known.
+        if ($this->isIncompleteReplacement($shipment)) {
+            $shipment->shipment_key = $key;
+        }
 
         if ($package['number'] !== null && $shipment->shipment_number === null) {
             $shipment->shipment_key = $package['key'];
@@ -351,12 +358,25 @@ class ShipmentSyncService
         $order->update(['status' => $remaining > 0 ? 'partially_shipped' : 'shipped']);
     }
 
-    private function findRecorded(FulfillmentOrder $order, array $package): ?FulfillmentShipment
+    private function findRecorded(FulfillmentOrder $order, array $package, string $key): ?FulfillmentShipment
     {
         $shipments = $order->shipments()->get();
 
-        if ($package['key'] !== null && $found = $shipments->firstWhere('shipment_key', $package['key'])) {
+        if ($found = $shipments->firstWhere('shipment_key', $key)) {
             return $found;
+        }
+
+        if ($package['kind'] === 'replacement') {
+            $items = ShipmentNormalizer::quantities($package['shipped_skus']);
+
+            $incomplete = $shipments->first(
+                fn (FulfillmentShipment $shipment) => $this->isIncompleteReplacement($shipment)
+                    && in_array(ShipmentNormalizer::quantities($shipment->shipped_skus), [[], $items], true)
+            );
+
+            if ($incomplete) {
+                return $incomplete;
+            }
         }
 
         // The same package, when either side is still missing its number.
@@ -365,6 +385,13 @@ class ShipmentSyncService
                 && array_intersect($package['tracking']['numbers'], $shipment->tracking_numbers ?? []) !== []
                 && ShipmentNormalizer::quantities($package['shipped_skus']) === ShipmentNormalizer::quantities($shipment->shipped_skus)
         );
+    }
+
+    private function isIncompleteReplacement(FulfillmentShipment $shipment): bool
+    {
+        return $shipment->kind === 'replacement'
+            && $shipment->shipment_number === null
+            && blank($shipment->tracking_numbers);
     }
 
     private function recordTracking(FulfillmentShipment $shipment, array $tracking, bool $authoritative): void

@@ -21,7 +21,12 @@ class ShipmentNormalizer
 
         foreach (['shipments' => 'normal', 'replacement_shipments' => 'replacement'] as $field => $kind) {
             foreach ($this->rows($order[$field] ?? []) as $shipment) {
-                $packages[] = $this->package($shipment, $kind);
+                // A replacement has its own list with one or more packages.
+                $rows = isset($shipment['shipments']) ? $this->rows($shipment['shipments']) : [$shipment];
+
+                foreach ($rows as $row) {
+                    $packages[] = $this->package($row, $kind);
+                }
             }
         }
 
@@ -82,6 +87,16 @@ class ShipmentNormalizer
         ksort($quantities);
 
         return $quantities;
+    }
+
+    /**
+     * Key for a package that has neither a shipment number nor tracking yet.
+     */
+    public static function fallbackKey(array $package): string
+    {
+        $prefix = $package['kind'] === 'replacement' ? 'replacement:' : 'unidentified:';
+
+        return $prefix.sha1(json_encode($package['shipped_skus']));
     }
 
     private function package(array $data, string $kind = 'normal'): array

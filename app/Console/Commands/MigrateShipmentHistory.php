@@ -112,7 +112,7 @@ class MigrateShipmentHistory extends Command
         foreach ($packages as $package) {
             $shipment = new FulfillmentShipment([
                 'fulfillment_order_id' => $order->id,
-                'shipment_key' => $package['key'] ?? 'unidentified:'.sha1(json_encode($package['raw'])),
+                'shipment_key' => $package['key'] ?? ShipmentNormalizer::fallbackKey($package),
                 'shipment_number' => $package['number'],
                 'kind' => $package['kind'],
                 'source' => $source,
